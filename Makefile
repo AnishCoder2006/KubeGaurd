@@ -1,5 +1,9 @@
 CLUSTER ?= kubeguard
 UPSTREAM_VERSION ?= 0.1.3
+
+# Local secrets (gitignored), e.g. KUBEGUARD_AGENT_KEY for make replay.
+-include .env
+export KUBEGUARD_AGENT_KEY
 NAMESPACES = sandbox staging prod-demo
 
 .PHONY: cluster cluster-create cluster-config cluster-down restricted build run test lint replay audit-verify gateway-off
@@ -25,7 +29,7 @@ cluster-down:
 	k3d cluster delete $(CLUSTER)
 
 build:
-	cd gateway && go build -o ../bin/gateway ./cmd/gateway && go build -o ../bin/replay ./cmd/replay && go build -o ../bin/auditverify ./cmd/auditverify
+	cd gateway && go build -o ../bin/gateway ./cmd/gateway && go build -o ../bin/replay ./cmd/replay && go build -o ../bin/auditverify ./cmd/auditverify && go build -o ../bin/keygen ./cmd/keygen
 
 run: build
 	./bin/gateway --listen :8080 --upstream-version $(UPSTREAM_VERSION) --upstream-config deploy/mcp-server.toml

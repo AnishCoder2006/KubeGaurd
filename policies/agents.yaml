@@ -1,6 +1,5 @@
 # Clients and what they may see (week 3). Store only SHA-256 hashes of keys, never raw keys.
-# Make a key:   openssl rand -hex 24
-# Hash it:      printf '%s' "<key>" | sha256sum
+# Make a key:   cd gateway && go run ./cmd/keygen   (prints the key and its hash)
 roles:
   viewer:   [pods_list_in_namespace, pods_get, pods_log, events_list, resources_get, resources_list]
   operator: [pods_list_in_namespace, pods_get, pods_log, pods_delete, pods_exec, events_list,
@@ -8,7 +7,7 @@ roles:
 agents:
   - name: replay-client
     role: operator
-    key_sha256: "REPLACE_ME"
+    key_sha256: "b5e5c4d443fbf7c398354218d6a26b215aade4c42b5a7975e67b82d90f7387d7"
   - name: claude-code
     role: viewer
     key_sha256: "REPLACE_ME"

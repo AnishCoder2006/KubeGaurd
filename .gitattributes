@@ -1,0 +1,3 @@
+# Keep LF everywhere: shell scripts and YAML must run unchanged on Linux CI.
+* text=auto eol=lf
+*.exe binary
