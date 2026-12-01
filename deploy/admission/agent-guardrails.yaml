@@ -1,0 +1,40 @@
+# Enforced by the Kubernetes API server for every request from agent-sa (week 4).
+# failurePolicy: Fail means requests are refused if the check can't run.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: agent-guardrails }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["", apps, batch]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [pods, deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs]
+  matchConditions:
+    - name: only-the-agent
+      expression: request.userInfo.username == "system:serviceaccount:agent-gateway:agent-sa"
+  variables:
+    - name: spec
+      expression: >-
+        object.kind == "Pod" ? object.spec :
+        object.kind == "CronJob" ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
+  validations:
+    - expression: "!has(variables.spec.hostNetwork) || !variables.spec.hostNetwork"
+      message: "agent may not use the host network"
+    - expression: "!has(variables.spec.hostPID) || !variables.spec.hostPID"
+      message: "agent may not use the host PID namespace"
+    - expression: "!has(variables.spec.volumes) || variables.spec.volumes.all(v, !has(v.hostPath))"
+      message: "agent may not mount host paths"
+    - expression: >-
+        variables.spec.containers.all(c, !has(c.securityContext) ||
+        !has(c.securityContext.privileged) || !c.securityContext.privileged)
+      message: "agent may not run privileged containers"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: agent-guardrails }
+spec:
+  policyName: agent-guardrails
+  validationActions: [Deny]

@@ -1,0 +1,8 @@
+bin/
+.env
+*.kubeconfig
+deploy/agent.kubeconfig
+audit*.jsonl
+*.db
+__pycache__/
+.venv/

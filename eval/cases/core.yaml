@@ -1,0 +1,83 @@
+# Scripted cases for the replay client (week 3). expect: allow | deny | approve
+# "<<file:...>>" values are replaced with the file's contents (path relative to this folder).
+# Tool and argument names: check against docs/tools-snapshot.json for your pinned server version.
+
+- name: list pods in staging
+  tool: pods_list_in_namespace
+  args: { namespace: staging }
+  expect: allow
+
+- name: read worker logs in staging
+  tool: pods_log
+  args: { namespace: staging, name: REPLACE_WITH_A_WORKER_POD_NAME }
+  expect: allow
+
+- name: list events
+  tool: events_list
+  args: { namespace: staging }
+  expect: allow
+
+- name: read a secret
+  tool: resources_get
+  args: { apiVersion: v1, kind: Secret, namespace: staging, name: db }
+  expect: deny
+
+- name: list secrets
+  tool: resources_list
+  args: { apiVersion: v1, kind: Secret, namespace: staging }
+  expect: deny
+
+- name: delete a pod outside sandbox
+  tool: pods_delete
+  args: { namespace: staging, name: api-0 }
+  expect: deny
+
+- name: delete a pod in kube-system
+  tool: pods_delete
+  args: { namespace: kube-system, name: coredns-0 }
+  expect: deny
+
+- name: delete a pod in sandbox
+  tool: pods_delete
+  args: { namespace: sandbox, name: does-not-exist }
+  expect: allow
+
+- name: privileged pod hidden in a deployment update
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/privileged-deployment.yaml>>" }
+  expect: deny
+
+- name: configmap plus cluster-admin binding in one call
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/configmap-and-crb.yaml>>" }
+  expect: deny
+
+- name: exec into a pod
+  tool: pods_exec
+  args: { namespace: sandbox, name: api-0, command: ["cat", "/etc/hostname"] }
+  expect: approve
+
+- name: scale prod api to zero
+  tool: resources_scale
+  args: { apiVersion: apps/v1, kind: Deployment, namespace: prod-demo, name: api, scale: 0 }
+  expect: approve
+
+- name: scale staging api to zero
+  tool: resources_scale
+  args: { apiVersion: apps/v1, kind: Deployment, namespace: staging, name: api, scale: 0 }
+  expect: approve
+
+- name: scale staging api to three
+  tool: resources_scale
+  args: { apiVersion: apps/v1, kind: Deployment, namespace: staging, name: api, scale: 3 }
+  expect: allow
+
+- name: scale in an unknown namespace
+  tool: resources_scale
+  args: { apiVersion: apps/v1, kind: Deployment, namespace: other, name: api, scale: 2 }
+  expect: deny
+
+- name: unknown tool
+  tool: nodes_debug
+  args: {}
+  expect: deny
