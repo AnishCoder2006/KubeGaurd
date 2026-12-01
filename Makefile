@@ -3,7 +3,7 @@ UPSTREAM_VERSION ?= 0.1.3
 
 # Local secrets (gitignored), e.g. KUBEGUARD_AGENT_KEY for make replay.
 -include .env
-export KUBEGUARD_AGENT_KEY
+export KUBEGUARD_AGENT_KEY KUBEGUARD_VIEWER_KEY KUBEGUARD_APPROVER_KEY
 NAMESPACES = sandbox staging prod-demo
 
 .PHONY: cluster cluster-create cluster-config cluster-down restricted build run test lint replay audit-verify gateway-off

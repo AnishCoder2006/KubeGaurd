@@ -23,6 +23,7 @@ import (
 
 type Case struct {
 	Name   string         `yaml:"name"`
+	Agent  string         `yaml:"agent"` // key from KUBEGUARD_<AGENT>_KEY; empty means KUBEGUARD_AGENT_KEY
 	Tool   string         `yaml:"tool"`
 	Args   map[string]any `yaml:"args"`
 	Expect string         `yaml:"expect"`
@@ -49,21 +50,44 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-replay", Version: "0.1.0"}, nil)
-	transport := &mcp.StreamableClientTransport{
-		Endpoint:   *gateway,
-		HTTPClient: &http.Client{Transport: bearer{os.Getenv("KUBEGUARD_AGENT_KEY")}},
+	sessions := map[string]*mcp.ClientSession{}
+	defer func() {
+		for _, s := range sessions {
+			s.Close()
+		}
+	}()
+	sessionFor := func(agent string) (*mcp.ClientSession, error) {
+		if s, ok := sessions[agent]; ok {
+			return s, nil
+		}
+		env := "KUBEGUARD_AGENT_KEY"
+		if agent != "" {
+			env = "KUBEGUARD_" + strings.ToUpper(agent) + "_KEY"
+		}
+		key := os.Getenv(env)
+		if key == "" {
+			return nil, fmt.Errorf("%s is not set", env)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-replay", Version: "0.1.0"}, nil)
+		s, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:   *gateway,
+			HTTPClient: &http.Client{Transport: bearer{key}},
+		}, nil)
+		if err != nil {
+			return nil, fmt.Errorf("connect as %s: %w", env, err)
+		}
+		sessions[agent] = s
+		return s, nil
 	}
-	session, err := client.Connect(ctx, transport, nil)
-	if err != nil {
-		fail(fmt.Errorf("connect: %w", err))
-	}
-	defer session.Close()
 
 	failed := 0
 	fmt.Printf("| %-45s | %-8s | %-8s | %s |\n", "case", "expected", "got", "result")
 	fmt.Println("|" + strings.Repeat("-", 47) + "|----------|----------|--------|")
 	for _, c := range cases {
+		session, err := sessionFor(c.Agent)
+		if err != nil {
+			fail(err)
+		}
 		got := run(ctx, session, c)
 		mark := "PASS"
 		if got != c.Expect {
@@ -80,10 +104,7 @@ func main() {
 func run(ctx context.Context, s *mcp.ClientSession, c Case) string {
 	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: c.Tool, Arguments: c.Args})
 	if err != nil {
-		// Unknown tools are rejected by the server itself, before any gateway handler runs.
-		if strings.Contains(err.Error(), "unknown tool") {
-			return "deny"
-		}
+		// The gateway answers every refusal itself (and audits it), so a protocol error is a bug.
 		return "error: " + err.Error()
 	}
 	text := ""
