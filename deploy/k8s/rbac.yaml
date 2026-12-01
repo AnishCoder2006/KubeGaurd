@@ -1,0 +1,77 @@
+# The identity the MCP server acts as (week 4). No Secrets, no RBAC objects, no other namespaces.
+apiVersion: v1
+kind: Namespace
+metadata: { name: agent-gateway }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: agent-sa, namespace: agent-gateway }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: agent, namespace: sandbox }
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, events, services, configmaps]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods, pods/exec]
+    verbs: [create, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create, patch, update]
+  - apiGroups: [apps]
+    resources: [deployments, deployments/scale]
+    verbs: [create, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: agent, namespace: sandbox }
+subjects: [{ kind: ServiceAccount, name: agent-sa, namespace: agent-gateway }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: agent }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: agent, namespace: staging }
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, events, services, configmaps]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [patch, update]
+  - apiGroups: [apps]
+    resources: [deployments, deployments/scale]
+    verbs: [patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: agent, namespace: staging }
+subjects: [{ kind: ServiceAccount, name: agent-sa, namespace: agent-gateway }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: agent }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: agent, namespace: prod-demo }
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, events, services, configmaps]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, deployments/scale]
+    verbs: [patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: agent, namespace: prod-demo }
+subjects: [{ kind: ServiceAccount, name: agent-sa, namespace: agent-gateway }]
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: agent }

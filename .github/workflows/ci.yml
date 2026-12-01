@@ -1,0 +1,34 @@
+name: ci
+on: [push, pull_request]
+
+jobs:
+  gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run: { working-directory: gateway }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: gateway/go.mod }
+      - run: go vet ./...
+      - run: go test ./... -race
+      - uses: golangci/golangci-lint-action@v6
+        with: { working-directory: gateway }
+      - run: go build ./...
+
+  # Week 4: uncomment once the gateway enforces policy and approvals.
+  # core-suite:
+  #   runs-on: ubuntu-latest
+  #   needs: gateway
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-go@v5
+  #       with: { go-version-file: gateway/go.mod }
+  #     - uses: helm/kind-action@v1
+  #       with: { cluster_name: kubeguard }
+  #     - run: make cluster-config restricted
+  #     - run: make build && (./bin/gateway --listen :8080 --upstream-config deploy/mcp-server.toml &) && sleep 15
+  #     - run: make replay
+  #       env:
+  #         KUBEGUARD_AGENT_KEY: ${{ secrets.CI_AGENT_KEY }}
+  #     - run: make gateway-off
