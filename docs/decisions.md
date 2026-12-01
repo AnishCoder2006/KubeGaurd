@@ -35,7 +35,18 @@ only the normalized requests, because manifests can hold secrets.
 Calls a rule marks `approve` are refused with `kubeguard: approval required` and are not forwarded.
 Week 4 replaces this with the approval page.
 
+## The cluster is the last wall: agent-sa, Pod Security and an admission policy
+kubernetes-mcp-server runs with `KUBECONFIG` pointing at `deploy/agent.kubeconfig` (gitignored),
+built by `make agent-kubeconfig` from a 1-hour `kubectl create token` for agent-sa. agent-sa has
+namespaced Roles only: no Secrets, no RBAC objects, nothing cluster-scoped. sandbox, staging and
+prod-demo enforce Pod Security `restricted`. Pod Security only *warns* on Deployments and other
+workloads, so the `agent-guardrails` ValidatingAdmissionPolicy denies privileged, host-network,
+host-PID and hostPath workloads from agent-sa. `make gateway-off` checks all of this with
+impersonation and with the real token.
+
 ## Known limits
+- The agent-sa token lasts 1 hour and the MCP server reads it once at startup: rerun
+  `make agent-kubeconfig` and restart the gateway when it expires.
 - The tool list is copied once at startup; tool changes are not noticed until week 5 (fingerprinting).
 - Agent keys don't expire. Rotate by replacing the hash and restarting the gateway.
 
