@@ -9,8 +9,12 @@ import (
 	"os/exec"
 	"os/signal"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/agents"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/proxy"
 )
 
@@ -18,32 +22,64 @@ func main() {
 	listen := flag.String("listen", ":8080", "address for agents")
 	upstreamVer := flag.String("upstream-version", "0.1.3", "kubernetes-mcp-server version (tools checked in docs/tools-snapshot.json)")
 	upstreamConfig := flag.String("upstream-config", "deploy/mcp-server.toml", "kubernetes-mcp-server config file")
+	policyPath := flag.String("policy", "policies/base.yaml", "policy rules")
+	agentsPath := flag.String("agents", "policies/agents.yaml", "agent keys and roles")
+	auditPath := flag.String("audit", "audit.jsonl", "hash-chained audit log")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	// Fail closed: if any of these can't be loaded, the gateway does not start.
+	pol, err := policy.Load(*policyPath)
+	if err != nil {
+		fatal(log, "load policy", err)
+	}
+	reg, err := agents.Load(*agentsPath)
+	if err != nil {
+		fatal(log, "load agents", err)
+	}
+	if len(reg.Skipped) > 0 {
+		log.Warn("agents without a key hash were skipped", "agents", reg.Skipped)
+	}
+	auditLog, err := audit.Open(*auditPath)
+	if err != nil {
+		fatal(log, "open audit log", err)
+	}
+	defer auditLog.Close()
+
 	// --config verified for v0.1.3. Re-check with --help and refresh docs/tools-snapshot.json when bumping.
 	cmd := exec.Command("npx", "-y", "kubernetes-mcp-server@"+*upstreamVer, "--config", *upstreamConfig)
 	cmd.Env = os.Environ() // week 4: set KUBECONFIG to the agent-sa kubeconfig here
 
-	gw, err := proxy.New(ctx, log, cmd)
+	gw, err := proxy.New(ctx, log, cmd, proxy.Config{Policy: pol, Audit: auditLog, Roles: reg.Roles})
 	if err != nil {
-		log.Error("start gateway", "err", err)
-		os.Exit(1) // fail closed: no upstream, no gateway
+		fatal(log, "start gateway", err) // no upstream, no gateway
 	}
 	defer gw.Close()
 
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return gw.Server }, nil)
+	// Each new MCP session gets the server for its agent's role, so an agent only ever
+	// sees the tools its role allows. The session is bound to the agent (TokenInfo.UserID).
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		_, role := agents.Identity(auth.TokenInfoFromContext(r.Context()))
+		return gw.ServerFor(role) // nil -> 400
+	}, nil)
+	requireKey := auth.RequireBearerToken(reg.Verify, nil)
+
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", handler)
+	mux.Handle("/mcp", requireKey(mcpHandler))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 
 	srv := &http.Server{Addr: *listen, Handler: mux}
 	go func() { <-ctx.Done(); srv.Shutdown(context.Background()) }()
-	log.Info("gateway listening", "addr", *listen)
+	log.Info("gateway listening", "addr", *listen, "agents", len(reg.Agents), "policy_version", pol.Version)
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Error("server", "err", err)
 	}
+}
+
+func fatal(log *slog.Logger, msg string, err error) {
+	log.Error(msg, "err", err)
+	os.Exit(1)
 }

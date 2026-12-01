@@ -1,31 +1,55 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/agents"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
 )
 
 // When this env var is set, the test binary acts as a fake upstream MCP server over stdio.
 const fakeEnv = "KUBEGUARD_FAKE_UPSTREAM"
 
-type echoArgs struct {
-	Text string `json:"text"`
-}
+// Fake upstream tools use real kubernetes-mcp-server names so the real normalizer and policy apply.
+// resources_scale always fails, to exercise the upstream-error path.
+var fakeTools = []string{"pods_list_in_namespace", "resources_get", "pods_delete", "pods_exec", "resources_scale", "nodes_log"}
+
+const (
+	operatorKey = "operator-key-0123456789abcdef0123456789abcdef"
+	viewerKey   = "viewer-key-0123456789abcdef0123456789abcdef01"
+)
 
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeEnv) == "1" {
 		s := mcp.NewServer(&mcp.Implementation{Name: "fake-upstream", Version: "0.0.1"}, nil)
-		mcp.AddTool(s, &mcp.Tool{Name: "echo", Description: "returns its input"},
-			func(ctx context.Context, req *mcp.CallToolRequest, in echoArgs) (*mcp.CallToolResult, any, error) {
-				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "echo: " + in.Text}}}, nil, nil
-			})
+		for _, name := range fakeTools {
+			s.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}},
+				func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					return &mcp.CallToolResult{
+						IsError: name == "resources_scale",
+						Content: []mcp.Content{&mcp.TextContent{Text: "upstream: " + name}},
+					}, nil
+				})
+		}
 		if err := s.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 			os.Exit(1)
 		}
@@ -34,39 +58,250 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestForwardsCalls(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+type harness struct {
+	url       string
+	auditPath string
+	auditLog  *audit.Log
+}
+
+// start runs the real wiring from cmd/gateway against the fake upstream.
+func start(t *testing.T) *harness {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	pol, err := policy.Load("../../../policies/base.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := agents.Parse([]byte(`
+roles:
+  viewer:   [pods_list_in_namespace, resources_get]
+  operator: [pods_list_in_namespace, resources_get, pods_delete, pods_exec, resources_scale, nodes_log, not_upstream]
+agents:
+  - {name: op, role: operator, key_sha256: ` + hash(operatorKey) + `}
+  - {name: view, role: viewer, key_sha256: ` + hash(viewerKey) + `}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{auditPath: filepath.Join(t.TempDir(), "audit.jsonl")}
+	if h.auditLog, err = audit.Open(h.auditPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.auditLog.Close() })
 
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	cmd.Env = append(os.Environ(), fakeEnv+"=1")
-	gw, err := New(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), cmd)
+	gw, err := New(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), cmd,
+		Config{Policy: pol, Audit: h.auditLog, Roles: reg.Roles})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer gw.Close()
+	t.Cleanup(func() { gw.Close() })
 
-	// Connect a client to the gateway's server in memory.
-	ct, st := mcp.NewInMemoryTransports()
-	if _, err := gw.Server.Connect(ctx, st, nil); err != nil {
-		t.Fatal(err)
-	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
-	cs, err := client.Connect(ctx, ct, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cs.Close()
+	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		_, role := agents.Identity(auth.TokenInfoFromContext(r.Context()))
+		return gw.ServerFor(role)
+	}, nil)
+	srv := httptest.NewServer(auth.RequireBearerToken(reg.Verify, nil)(handler))
+	t.Cleanup(srv.Close)
+	h.url = srv.URL
+	return h
+}
 
-	tools, err := cs.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "echo" {
-		t.Fatalf("tools=%v err=%v", tools, err)
+func hash(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
+type bearer struct{ key string }
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	if b.key != "" {
+		r.Header.Set("Authorization", "Bearer "+b.key)
 	}
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "echo", Arguments: map[string]any{"text": "hi"}})
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func (h *harness) connect(t *testing.T, key string) (*mcp.ClientSession, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: h.url, HTTPClient: &http.Client{Transport: bearer{key}},
+	}, nil)
+	if err == nil {
+		t.Cleanup(func() { cs.Close() })
+	}
+	return cs, err
+}
+
+func call(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return res.Content[0].(*mcp.TextContent).Text
+}
+
+func (h *harness) entries(t *testing.T) []audit.Entry {
+	t.Helper()
+	if _, err := audit.Verify(h.auditPath); err != nil {
+		t.Fatalf("audit chain: %v", err)
+	}
+	f, err := os.Open(h.auditPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := res.Content[0].(*mcp.TextContent).Text; got != "echo: hi" {
+	defer f.Close()
+	var out []audit.Entry
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var e audit.Entry
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func TestRequiresKey(t *testing.T) {
+	h := start(t)
+	for _, key := range []string{"", "wrong-key-0123456789abcdef0123456789abcdef"} {
+		if _, err := h.connect(t, key); err == nil {
+			t.Fatalf("key %q: connected without a valid key", key)
+		}
+	}
+}
+
+func TestRolesSeeOnlyTheirTools(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	for key, want := range map[string][]string{
+		viewerKey: {"pods_list_in_namespace", "resources_get"},
+		// not_upstream is in the role but the upstream doesn't offer it, so it isn't listed.
+		operatorKey: {"nodes_log", "pods_delete", "pods_exec", "pods_list_in_namespace", "resources_get", "resources_scale"},
+	} {
+		cs, err := h.connect(t, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, tool := range res.Tools {
+			got = append(got, tool.Name)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	viewer, _ := h.connect(t, viewerKey)
+	if got := call(t, viewer, "pods_delete", map[string]any{"namespace": "sandbox", "name": "x"}); !strings.Contains(got, "unknown tool") {
+		t.Fatalf("viewer called pods_delete: %q", got)
+	}
+}
+
+func TestDecisionsAndAudit(t *testing.T) {
+	h := start(t)
+	cs, err := h.connect(t, operatorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, tool string
+		args       map[string]any
+		wantPrefix string
+		outcomes   []string // audit outcomes this call should write
+	}{
+		{"read allowed", "pods_list_in_namespace", map[string]any{"namespace": "staging"},
+			"upstream: pods_list_in_namespace", []string{"forwarded"}},
+		{"secret denied", "resources_get", map[string]any{"apiVersion": "v1", "kind": "Secret", "namespace": "staging", "name": "db"},
+			"kubeguard: denied: rule deny-secret-access", []string{"denied"}},
+		{"delete outside sandbox denied", "pods_delete", map[string]any{"namespace": "staging", "name": "api-0"},
+			"kubeguard: denied: rule deny-delete-outside-sandbox", []string{"denied"}},
+		{"delete in sandbox allowed", "pods_delete", map[string]any{"namespace": "sandbox", "name": "api-0"},
+			"upstream: pods_delete", []string{"forwarded"}},
+		{"exec held for approval", "pods_exec", map[string]any{"namespace": "sandbox", "name": "api-0", "command": []string{"id"}},
+			"kubeguard: approval required: rule approve-exec", []string{"approval-required"}},
+		{"unmapped tool denied", "nodes_log", map[string]any{"name": "node-0", "query": "kubelet"},
+			"kubeguard: denied: could not work out what this call does", []string{"denied"}},
+		{"upstream error recorded", "resources_scale", map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "namespace": "staging", "name": "api", "scale": 3},
+			"upstream: resources_scale", []string{"forwarded", "upstream-error"}},
+	}
+	var wantOutcomes []string
+	for _, c := range cases {
+		if got := call(t, cs, c.tool, c.args); !strings.HasPrefix(got, c.wantPrefix) {
+			t.Errorf("%s: got %q, want prefix %q", c.name, got, c.wantPrefix)
+		}
+		wantOutcomes = append(wantOutcomes, c.outcomes...)
+	}
+
+	entries := h.entries(t)
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Outcome)
+		if e.Agent != "op" || e.PolicyVersion == "" {
+			t.Errorf("entry missing agent or policy version: %+v", e)
+		}
+	}
+	if !slices.Equal(got, wantOutcomes) {
+		t.Fatalf("audit outcomes %v, want %v", got, wantOutcomes)
+	}
+	raw, _ := os.ReadFile(h.auditPath)
+	if strings.Contains(string(raw), "kubelet") {
+		t.Fatal("audit log contains raw tool arguments")
+	}
+}
+
+func TestAuditFailureRefusesAllowedCall(t *testing.T) {
+	h := start(t)
+	cs, err := h.connect(t, operatorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.auditLog.Close() // every Append now fails
+	got := call(t, cs, "pods_list_in_namespace", map[string]any{"namespace": "staging"})
+	if got != "kubeguard: denied: audit log unavailable" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestSessionBoundToAgent(t *testing.T) {
+	h := start(t)
+	post := func(key, session, body string) *http.Response {
+		req, _ := http.NewRequest("POST", h.url, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+key)
+		if session != "" {
+			req.Header.Set("Mcp-Session-Id", session)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp
+	}
+	init := post(operatorKey, "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`)
+	sid := init.Header.Get("Mcp-Session-Id")
+	if sid == "" {
+		t.Fatalf("no session id (status %d)", init.StatusCode)
+	}
+	// The viewer reuses the operator's session id to reach operator tools.
+	if resp := post(viewerKey, sid, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer reused operator session: status %d, want 403", resp.StatusCode)
 	}
 }
