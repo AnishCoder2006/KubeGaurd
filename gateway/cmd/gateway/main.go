@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,6 +26,7 @@ func main() {
 	policyPath := flag.String("policy", "policies/base.yaml", "policy rules")
 	agentsPath := flag.String("agents", "policies/agents.yaml", "agent keys and roles")
 	auditPath := flag.String("audit", "audit.jsonl", "hash-chained audit log")
+	agentKubeconfig := flag.String("agent-kubeconfig", "", "kubeconfig for agent-sa (make agent-kubeconfig); the MCP server acts as this identity")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -51,7 +53,16 @@ func main() {
 
 	// --config verified for v0.1.3. Re-check with --help and refresh docs/tools-snapshot.json when bumping.
 	cmd := exec.Command("npx", "-y", "kubernetes-mcp-server@"+*upstreamVer, "--config", *upstreamConfig)
-	cmd.Env = os.Environ() // week 4: set KUBECONFIG to the agent-sa kubeconfig here
+	cmd.Env = os.Environ()
+	if *agentKubeconfig != "" {
+		// The MCP server acts as agent-sa, so RBAC and admission apply to everything it does.
+		if _, err := os.Stat(*agentKubeconfig); err != nil {
+			fatal(log, "agent kubeconfig (run make agent-kubeconfig)", err)
+		}
+		cmd.Env = append(withoutEnv(cmd.Env, "KUBECONFIG"), "KUBECONFIG="+*agentKubeconfig)
+	} else {
+		log.Warn("no --agent-kubeconfig: the MCP server uses your own kubeconfig, not agent-sa")
+	}
 
 	gw, err := proxy.New(ctx, log, cmd, proxy.Config{Policy: pol, Audit: auditLog, Roles: reg.Roles})
 	if err != nil {
@@ -77,6 +88,17 @@ func main() {
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Error("server", "err", err)
 	}
+}
+
+// withoutEnv drops every NAME=... entry (Windows env names are case-insensitive).
+func withoutEnv(env []string, name string) []string {
+	var out []string
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); !strings.EqualFold(k, name) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func fatal(log *slog.Logger, msg string, err error) {
