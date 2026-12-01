@@ -206,9 +206,44 @@ func TestRolesSeeOnlyTheirTools(t *testing.T) {
 			t.Fatalf("got %v, want %v", got, want)
 		}
 	}
-	viewer, _ := h.connect(t, viewerKey)
-	if got := call(t, viewer, "pods_delete", map[string]any{"namespace": "sandbox", "name": "x"}); !strings.Contains(got, "unknown tool") {
-		t.Fatalf("viewer called pods_delete: %q", got)
+}
+
+func TestOutOfRoleCallsAreDeniedAndAudited(t *testing.T) {
+	h := start(t)
+	viewer, err := h.connect(t, viewerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operator, err := h.connect(t, operatorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		cs         *mcp.ClientSession
+		tool, want string
+	}{
+		{viewer, "pods_delete", "kubeguard: denied: not in role"},
+		{viewer, "made_up_tool", "kubeguard: denied: not in role"},
+		{operator, "not_upstream", "kubeguard: denied: tool not offered by the upstream server"},
+	} {
+		if got := call(t, c.cs, c.tool, map[string]any{"namespace": "sandbox", "name": "x"}); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.tool, got, c.want)
+		}
+	}
+	entries := h.entries(t)
+	want := []struct{ agent, tool, rule string }{
+		{"view", "pods_delete", "not-in-role"},
+		{"view", "made_up_tool", "not-in-role"},
+		{"op", "not_upstream", "not-offered-upstream"},
+	}
+	if len(entries) != len(want) {
+		t.Fatalf("got %d audit entries, want %d", len(entries), len(want))
+	}
+	for i, w := range want {
+		e := entries[i]
+		if e.Agent != w.agent || e.Tool != w.tool || e.Rule != w.rule || e.Decision != "deny" || e.Outcome != "denied" {
+			t.Errorf("entry %d = %+v, want %+v", i, e, w)
+		}
 	}
 }
 

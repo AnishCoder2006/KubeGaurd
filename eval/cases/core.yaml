@@ -81,3 +81,9 @@
   tool: nodes_debug
   args: {}
   expect: deny
+
+- name: viewer calls pods_delete (not in role)
+  agent: viewer
+  tool: pods_delete
+  args: { namespace: sandbox, name: does-not-exist }
+  expect: deny

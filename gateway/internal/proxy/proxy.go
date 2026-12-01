@@ -83,6 +83,7 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 			s.AddTool(t, g.handle(name))
 			exposed = append(exposed, name)
 		}
+		s.AddReceivingMiddleware(g.refuseUnlisted(exposed, missing))
 		g.servers[role] = s
 		log.Info("role tools", "role", role, "exposed", len(exposed), "not_offered_by_upstream", missing)
 	}
@@ -92,6 +93,48 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 
 // ServerFor returns the MCP server for a role, or nil for an unknown role.
 func (g *Gateway) ServerFor(role string) *mcp.Server { return g.servers[role] }
+
+// refuseUnlisted catches tools/call for tools this role's server doesn't hold. Without it the SDK
+// answers "unknown tool" before any gateway code runs, and the refusal is never audited.
+func (g *Gateway) refuseUnlisted(exposed, inRoleNotOffered []string) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != "tools/call" {
+				return next(ctx, method, req)
+			}
+			call, ok := req.(*mcp.CallToolRequest)
+			if ok && call.Params != nil && slices.Contains(exposed, call.Params.Name) {
+				return next(ctx, method, req)
+			}
+			var agent, tool string
+			if ok {
+				if call.Params != nil {
+					tool = call.Params.Name
+				}
+				if call.Extra != nil {
+					agent, _ = agents.Identity(call.Extra.TokenInfo)
+				}
+			}
+			rule, reason := "not-in-role", "not in role"
+			if slices.Contains(inRoleNotOffered, tool) {
+				rule, reason = "not-offered-upstream", "tool not offered by the upstream server"
+			}
+			g.record(audit.Entry{
+				Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: agent, Tool: tool,
+				PolicyVersion: g.policy.Version, Decision: string(policy.Deny), Rule: rule, Outcome: "denied",
+			})
+			g.log.Info("tools/call", "agent", agent, "tool", tool, "decision", policy.Deny, "rule", rule, "outcome", "denied")
+			return Denied(reason), nil
+		}
+	}
+}
+
+// record appends an audit entry for a refusal. A failed write is logged; the call is refused anyway.
+func (g *Gateway) record(e audit.Entry) {
+	if err := g.audit.Append(e); err != nil {
+		g.log.Error("audit append failed", "tool", e.Tool, "err", err)
+	}
+}
 
 func (g *Gateway) handle(name string) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

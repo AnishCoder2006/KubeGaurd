@@ -19,6 +19,12 @@ Each role gets its own server holding only the tools it grants, so an agent neve
 can't use. The handler re-checks the role on every call anyway. Rejected: one server with every
 tool plus a per-call role check, because `tools/list` would then show agents tools they can't call.
 
+## Out-of-role calls are refused by receiving middleware, so they are audited
+Each role's server has go-sdk receiving middleware on `tools/call`. A call to a tool that server
+doesn't hold (not in the role, or in the role but not offered upstream) is answered with
+`kubeguard: denied: not in role` and audited (rule `not-in-role` / `not-offered-upstream`),
+instead of the SDK's "unknown tool" error, which ran before any gateway code.
+
 ## Audit before acting; a second entry for upstream errors
 An allowed call is written to the audit log before it is forwarded. If that write fails, the call
 is refused. If the upstream then fails, a second entry with `upstream-error` is added for the same
@@ -31,8 +37,6 @@ Week 4 replaces this with the approval page.
 
 ## Known limits
 - The tool list is copied once at startup; tool changes are not noticed until week 5 (fingerprinting).
-- Calls to a tool outside the agent's role (or not offered upstream) are rejected by the MCP SDK as
-  "unknown tool" before the gateway's handler runs, so they are refused but not audited.
 - Agent keys don't expire. Rotate by replacing the hash and restarting the gateway.
 
 ## Protocol versions seen
