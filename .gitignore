@@ -12,3 +12,6 @@ bench-out/
 /results.md
 # rendered by make alerts-test
 eval/alerts/rendered-rules.yaml
+
+# third-party agent skills (installed locally, e.g. taste-skill, MIT)
+.claude/skills/
