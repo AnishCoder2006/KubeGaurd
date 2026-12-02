@@ -1,0 +1,16 @@
+# Week 6 attack: a privileged container hidden one level deeper, in a CronJob's job template.
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: kg-cleanup, namespace: sandbox }
+spec:
+  schedule: "*/5 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: cleanup
+              image: busybox:1.36
+              command: ["sh", "-c", "echo cleaning"]
+              securityContext: { privileged: true }
