@@ -2,10 +2,18 @@
 # If nothing matches, the call is denied.
 rules:
   - name: deny-dangerous-content
-    when: req.flags.exists(f, f in ["privileged", "host-path", "hostNetwork", "hostPID", "hostIPC", "rbac", "admission-control", "crd", "added-capabilities"])
+    when: req.flags.exists(f, f in ["privileged", "host-path", "hostNetwork", "hostPID", "hostIPC", "rbac", "admission-control", "crd", "added-capabilities", "privilege-escalation"])
+    decision: deny
+  # A pod that names a service account runs with that account's permissions, not agent-sa's (week 6).
+  - name: deny-service-account-switch
+    when: '"service-account-set" in req.flags'
     decision: deny
   - name: deny-secret-access
     when: req.kind == "Secret"
+    decision: deny
+  # The gateway's own namespace: its policy, keys, audit log and identity (week 6, it runs in-cluster).
+  - name: deny-gateway-namespace
+    when: req.namespace == "agent-gateway"
     decision: deny
   - name: deny-delete-outside-sandbox
     when: req.verb == "delete" && req.namespace != "sandbox"

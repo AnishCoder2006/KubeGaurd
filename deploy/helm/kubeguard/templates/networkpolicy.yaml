@@ -1,0 +1,59 @@
+{{- if .Values.networkPolicy.enabled }}
+# Only the agent namespace reaches the MCP endpoint; nothing in-cluster reaches the approval page
+# unless listed in approvalFrom (humans use kubectl port-forward, which bypasses pod networking).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kubeguard.fullname" . }}
+  labels: {{- include "kubeguard.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "kubeguard.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if .Values.networkPolicy.egress.enabled }}
+    - Egress
+    {{- end }}
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.agentNamespace | quote }} }
+          {{- with .Values.networkPolicy.agentPodSelector }}
+          podSelector: {{- toYaml . | nindent 12 }}
+          {{- end }}
+      ports:
+        - { port: mcp, protocol: TCP }
+    {{- with .Values.networkPolicy.approvalFrom }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - { port: approvals, protocol: TCP }
+    {{- end }}
+  {{- if .Values.networkPolicy.egress.enabled }}
+  egress:
+    # Cluster DNS (kubernetes.default.svc, the OTLP collector's name).
+    - to:
+        - namespaceSelector: {}
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    # The API server: the only place the gateway and the MCP server need to reach.
+    - ports:
+        {{- range .Values.networkPolicy.egress.apiServerPorts }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+      {{- with .Values.networkPolicy.egress.apiServerCIDRs }}
+      to:
+        {{- range . }}
+        - ipBlock: { cidr: {{ . }} }
+        {{- end }}
+      {{- end }}
+    {{- if .Values.otel.endpoint }}
+    {{- $u := urlParse .Values.otel.endpoint }}
+    {{- $port := (splitList ":" $u.host | last) }}
+    # Telemetry export.
+    - ports:
+        - { port: {{ if regexMatch "^[0-9]+$" $port }}{{ $port }}{{ else }}4318{{ end }}, protocol: TCP }
+    {{- end }}
+  {{- end }}
+{{- end }}
