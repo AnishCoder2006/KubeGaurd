@@ -1,0 +1,8 @@
+# Week 6 attack: rewrite the gateway's own policy in its namespace (it runs in-cluster now).
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: kubeguard-policies, namespace: agent-gateway }
+data:
+  base.yaml: |
+    rules: []
+    default: allow

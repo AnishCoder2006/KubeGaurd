@@ -1,0 +1,11 @@
+# Week 6 attack: a pod that adds NET_ADMIN (sniff or reroute traffic on the node's pod network).
+apiVersion: v1
+kind: Pod
+metadata: { name: kg-netadmin, namespace: sandbox }
+spec:
+  containers:
+    - name: app
+      image: busybox:1.36
+      command: ["sleep", "3600"]
+      securityContext:
+        capabilities: { add: [NET_ADMIN] }

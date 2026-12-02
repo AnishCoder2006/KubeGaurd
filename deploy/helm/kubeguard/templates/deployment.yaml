@@ -1,0 +1,106 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kubeguard.fullname" . }}
+  labels: {{- include "kubeguard.labels" . | nindent 4 }}
+spec:
+  # One writer for the audit log and SQLite: never two pods on the same files, even during a rollout.
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "kubeguard.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kubeguard.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}{{ toYaml . | nindent 8 }}{{ end }}
+      annotations:
+        # Restart on policy or key changes: the gateway reads them once, at startup.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/agents: {{ .Values.agents | sha256sum }}
+        {{- with .Values.podAnnotations }}{{ toYaml . | nindent 8 }}{{ end }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      # The token is agent-sa's: kubernetes-mcp-server and the gateway's dry runs act with it.
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: gateway
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --listen=:8080
+            - --approval-listen=:8090
+            - --approval-url={{ .Values.gateway.approvalURL }}
+            - --upstream-bin=/usr/local/bin/kubernetes-mcp-server
+            - --upstream-version={{ .Values.gateway.upstreamVersion }}
+            - --upstream-config=/etc/kubeguard/config/mcp-server.toml
+            - --agent-kubeconfig=/etc/kubeguard/config/agent.kubeconfig
+            - --policy=/etc/kubeguard/config/base.yaml
+            - --tools=/etc/kubeguard/config/tools.yaml
+            - --tool-pins=/etc/kubeguard/config/tool-pins.json
+            - --agents=/etc/kubeguard/agents/agents.yaml
+            - --audit=/data/audit.jsonl
+            - --approvals-db=/data/approvals.db
+            - --rate={{ .Values.gateway.rate }}
+            - --burst={{ .Values.gateway.burst }}
+            - --max-output={{ .Values.gateway.maxOutputBytes }}
+            {{- range .Values.gateway.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- if .Values.otel.endpoint }}
+          env:
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ .Values.otel.endpoint | quote }} }
+            - { name: OTEL_SERVICE_NAME, value: {{ .Values.otel.serviceName | quote }} }
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "k8s.namespace.name={{ .Release.Namespace }},k8s.pod.name=$(POD_NAME)"
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          {{- end }}
+          ports:
+            - { name: mcp, containerPort: 8080, protocol: TCP }
+            - { name: approvals, containerPort: 8090, protocol: TCP }
+          # /healthz answers only once the upstream is running and its tools match the pins.
+          startupProbe:
+            httpGet: { path: /healthz, port: mcp }
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /healthz, port: mcp }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: mcp }
+            periodSeconds: 20
+            failureThreshold: 3
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/kubeguard/config, readOnly: true }
+            - { name: agents, mountPath: /etc/kubeguard/agents, readOnly: true }
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: config
+          configMap: { name: {{ include "kubeguard.fullname" . }} }
+        - name: agents
+          secret: { secretName: {{ include "kubeguard.agentsSecret" . }} }
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim: { claimName: {{ include "kubeguard.fullname" . }}-data }
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

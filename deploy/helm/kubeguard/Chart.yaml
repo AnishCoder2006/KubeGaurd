@@ -1,0 +1,11 @@
+apiVersion: v2
+name: kubeguard
+description: Policy-enforcing MCP gateway for Kubernetes ops agents (pins tools, checks every call, asks a human before risky changes, audits everything)
+type: application
+version: 0.6.0
+appVersion: "0.6.0"
+home: https://github.com/AnishCoder2006/KubeGaurd
+sources: [https://github.com/AnishCoder2006/KubeGaurd]
+keywords: [mcp, kubernetes, security, ai-agents, gateway]
+annotations:
+  kubeguard.io/upstream: kubernetes-mcp-server v0.1.3

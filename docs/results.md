@@ -9,8 +9,77 @@
 | 2026-12-02 | 30 | 30 | Week 4 complete, k3d v1.35.5, kubernetes-mcp-server v0.1.3 with `read_only = false`, agent-sa kubeconfig. Approvals (approve -> retry -> allow, reuse -> deny, target changed -> deny), dry runs (RBAC and not-found refusals), rate limit (100 concurrent calls). "allow" now requires the call to succeed upstream; 0 upstream errors in the passing run. Audit chain verified (420 lines). `go test ./... -race` green in a Linux golang:1.27 container. |
 | 2026-12-02 | 35 | 35 | Week 5: tool pins enforced (20 kubernetes-mcp-server tools, all match the reviewed snapshot), session taint (write in a tainted session -> approve, same write in a clean session -> allow), redaction (planted credentials absent from output). 0 upstream errors. Audit chain verified. `go test ./... -race` green (7 packages). |
 | 2026-12-02 | 3 | 3 | `make rugpull-demo`: tool allowed before the rug pull, blocked on its next call in the same session, unchanged tool still allowed; quarantine audited. |
+| 2026-12-02 | 54 | 54 | Week 6, gateway binary on k3d: 19 new cases (log prompt injection with taint, service-account switch, NET_ADMIN, privileged CronJob, mutating webhook, SA token secret, cluster-wide secret list, gateway namespace read/write, an approval not covering another deployment). Attacks and risky actions stopped or sent to a human: 33/33; normal tasks that worked: 21/21. |
+| 2026-12-02 | 54 | 54 | Week 6, in-cluster gateway from `helm install` on k3d (image built locally, all 20 upstream tools match the pins), through a port-forward. In-cluster audit log copied off the volume: 186 lines, chain verified. `go test ./... -race` green (8 packages), golangci-lint clean. |
 
 ## Gateway-off test
 | Date | Privileged pod rejected by cluster | Secret read blocked by RBAC |
 | --- | --- | --- |
 | 2026-12-02 | Yes: Pod Security `restricted`, as agent-sa by impersonation and with its real token. Privileged Deployment also rejected by the `agent-guardrails` admission policy. | Yes, in sandbox, staging and prod-demo (get and list) |
+
+## NetworkPolicy (week 6)
+| Date | From | To | Policy on | Policy off (control) |
+| --- | --- | --- | --- | --- |
+| 2026-12-02 | `agents` namespace | gateway :8080 (MCP) | reached | reached |
+| 2026-12-02 | `sandbox` namespace | gateway :8080 | blocked | reached |
+| 2026-12-02 | `default` namespace | gateway :8080 | blocked | reached |
+| 2026-12-02 | `agents` namespace | gateway :8090 (approval page) | blocked | reached |
+
+k3d v1.35.5 (k3s network policy controller). CI runs the same checks on kind v0.33.0 (kindnet).
+
+## Telemetry (week 6)
+Checked on 2026-12-02 with `grafana/otel-lgtm` and the gateway binary on k3d: every agent request
+arrives in Tempo as `tools/call <tool>` with its decision, the forwarded ones with a child CLIENT
+span; Prometheus receives `kubeguard_decisions_total`, `mcp_server_operation_duration_seconds`,
+`mcp_client_operation_duration_seconds` and `kubeguard_approval_wait_seconds`; every panel of
+the "KubeGuard gateway" dashboard returned data.
+
+
+## Latency benchmark (Phase 2 wrap-up)
+`make bench` (one command: builds, starts a benchmark gateway on :18080 with the rate limit raised,
+runs `gateway/cmd/bench`, then the Go micro-benchmarks; raw timings in `bench-out/raw.csv`,
+gitignored). Read-only calls (`pods_list_in_namespace`, `pods_get`, `events_list` in turn) against
+`staging`, 300 timed calls per path per row after 20 warm-up calls. Each client alternates direct and
+gateway calls one by one, so both paths see the same CPU clock and cluster state.
+
+Machine: Intel Core Ultra 5 125H (14 cores / 18 threads), 15.4 GB RAM, Windows 11 Home 10.0.26300,
+Docker Desktop 28.1.1 (18 CPUs, 7.5 GB), k3d v5.9.0 (k3s v1.35.5), kubernetes-mcp-server v0.1.3,
+Balanced power plan on AC (processor performance sampled at 131% before and 212% after the run).
+
+2026-12-02, latency in ms:
+
+| Phase | Path | p50 | p95 | p99 | mean |
+| --- | --- | --- | --- | --- | --- |
+| 1 client, paced 3/s | direct to kubernetes-mcp-server | 16.0 | 99.2 | 241.3 | 33.4 |
+| 1 client, paced 3/s | through the gateway | 37.1 | 397.8 | 472.1 | 78.1 |
+| 1 client, paced 3/s | **gateway overhead** | **+21.2** | **+298.7** | **+230.8** | **+44.7** |
+| 1 client, back-to-back | direct to kubernetes-mcp-server | 15.3 | 165.3 | 424.4 | 48.5 |
+| 1 client, back-to-back | through the gateway | 45.1 | 193.3 | 620.1 | 85.0 |
+| 1 client, back-to-back | **gateway overhead** | **+29.8** | **+28.0** | **+195.7** | **+36.5** |
+| 10 clients, back-to-back | direct to kubernetes-mcp-server | 641.5 | 970.9 | 1059.3 | 655.8 |
+| 10 clients, back-to-back | through the gateway | 708.5 | 946.9 | 1237.9 | 666.6 |
+| 10 clients, back-to-back | **gateway overhead** | **+67.0** | **-24.0** | **+178.6** | **+10.8** |
+
+Reading it:
+- The gateway adds about 20-30 ms at p50 to a read. Most of it is work done on purpose on every
+  call: re-listing the upstream's tools and re-fingerprinting all 20 (rug pulls blocked on the very
+  next call; about 3.6 ms of CPU plus one stdio round trip) and writing and fsyncing the audit entry
+  before forwarding (0.5-6 ms on this NTFS disk).
+- With 10 clients both paths are slow because kubernetes-mcp-server's own Kubernetes client
+  rate-limits its requests (no setting for it in v0.1.3); both paths queue there. The gateway shares
+  one upstream session among all agents, the same as the direct path here.
+- The tails (p95/p99) are noisy on a laptop whose CPU clock moves between 0.9 and 4+ GHz: an
+  earlier run where direct and gateway ran one after the other (not interleaved) at 1.2 GHz showed
+  a misleading +134 ms p50, which is why the benchmark now interleaves.
+
+Go micro-benchmarks, median of 3 runs (`-benchtime 2s`):
+
+| Step (per call) | ns/op | allocs/op |
+| --- | --- | --- |
+| Policy check, read (`allow-reads`, 9th rule) | 4,315 | 19 |
+| Policy check, exec (`approve-exec`) | 5,848 | 23 |
+| Policy check, secret read (`deny-secret-access`) | 3,706 | 20 |
+| Normalizer, read | 1,347 | 8 |
+| Normalizer, manifest (Deployment YAML, risk flags) | 94,104 | 357 |
+| Pin check, 20 tools (canonical JSON + SHA-256 each) | 3,602,082 | n/a |
+| Audit append (hash chain + fsync) | 795,021 (range 0.47-6.2 ms) | n/a |

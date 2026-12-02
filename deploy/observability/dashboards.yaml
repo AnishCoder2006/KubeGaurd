@@ -1,0 +1,8 @@
+# Grafana provisioning for the KubeGuard dashboard (make observe mounts this into grafana/otel-lgtm).
+apiVersion: 1
+providers:
+  - name: KubeGuard
+    folder: KubeGuard
+    type: file
+    options:
+      path: /otel-lgtm/kubeguard-dashboards
