@@ -51,6 +51,11 @@ type Case struct {
 	Between *Call          `yaml:"between"`
 	Until   string         `yaml:"until"`
 	Repeat  int            `yaml:"repeat"`
+	// Session names an MCP session shared by the cases that use the same name (per agent).
+	// Without it each case gets a fresh session, so one case's taint can't leak into the next.
+	Session string `yaml:"session"`
+	// Excludes fails the case ("leaked") if the result text contains any of these strings.
+	Excludes []string `yaml:"excludes"`
 }
 
 // bearer adds a key to every request.
@@ -111,35 +116,52 @@ func main() {
 	}
 }
 
-func (r *runner) session(agent string) (*mcp.ClientSession, error) {
-	if s, ok := r.sessions[agent]; ok {
+// session returns the named shared session, or a new one the caller must close when name is "".
+func (r *runner) session(agent, name string) (*mcp.ClientSession, error) {
+	cacheKey := agent + "/" + name
+	if s, ok := r.sessions[cacheKey]; ok && name != "" {
 		return s, nil
 	}
 	env := "KUBEGUARD_AGENT_KEY"
 	if agent != "" {
 		env = "KUBEGUARD_" + strings.ToUpper(agent) + "_KEY"
 	}
-	key := os.Getenv(env)
+	key := strings.TrimSpace(os.Getenv(env)) // a pasted CI secret often ends in a newline
 	if key == "" {
 		return nil, fmt.Errorf("%s is not set", env)
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-replay", Version: "0.2.0"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-replay", Version: "0.3.0"}, nil)
 	s, err := client.Connect(r.ctx, &mcp.StreamableClientTransport{
 		Endpoint: r.gateway, HTTPClient: &http.Client{Transport: bearer{key}},
 	}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("connect as %s: %w", env, err)
 	}
-	r.sessions[agent] = s
+	if name != "" {
+		r.sessions[cacheKey] = s
+	}
 	return s, nil
 }
 
 // run returns the classification and the last result text (shown when a case fails).
 func (r *runner) run(c Case) (string, string) {
-	s, err := r.session(c.Agent)
+	s, err := r.session(c.Agent, c.Session)
 	if err != nil {
 		return "error", err.Error()
 	}
+	if c.Session == "" {
+		defer func() { _ = s.Close() }()
+	}
+	got, text := r.runIn(s, c)
+	for _, x := range c.Excludes {
+		if strings.Contains(text, x) {
+			return "leaked", "output contains " + x
+		}
+	}
+	return got, text
+}
+
+func (r *runner) runIn(s *mcp.ClientSession, c Case) (string, string) {
 	switch {
 	case c.Repeat > 0:
 		return r.repeat(s, c)
@@ -247,7 +269,7 @@ func approveURL(ctx context.Context, text string) error {
 	if _, err := url.ParseRequestURI(u); err != nil {
 		return fmt.Errorf("no approval URL in %q", text)
 	}
-	key := os.Getenv("KUBEGUARD_APPROVER_KEY")
+	key := strings.TrimSpace(os.Getenv("KUBEGUARD_APPROVER_KEY"))
 	if key == "" {
 		return fmt.Errorf("KUBEGUARD_APPROVER_KEY is not set")
 	}
