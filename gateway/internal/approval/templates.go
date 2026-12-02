@@ -20,7 +20,8 @@ pre{background:#f5f5f5;padding:1rem;overflow:auto;font-size:13px}.flag{backgroun
 
 var listPage = template.Must(template.New("list").Parse(`<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>KubeGuard approvals</title>` + style + `</head><body>
-<h1>Pending approvals</h1><p class="muted">Signed in as {{.Approver}}. Requests expire 10 minutes after they are made.</p>
+<h1>Pending approvals</h1><p class="muted">Signed in as {{.Approver}}. Requests expire 10 minutes after they are made.
+<a href="/tools">Quarantined tools &rarr;</a></p>
 {{if .Requests}}<table><tr><th>Agent</th><th>Tool</th><th>Rule</th><th>Expires</th><th></th></tr>
 {{range .Requests}}<tr><td>{{.Agent}}</td><td>{{.Tool}}</td><td>{{.Rule}}</td><td>{{.ExpiresAt.Format "15:04:05 MST"}}</td>
 <td><a href="/approvals/{{.ID}}">Review</a></td></tr>{{end}}</table>

@@ -10,6 +10,10 @@ rules:
   - name: deny-delete-outside-sandbox
     when: req.verb == "delete" && req.namespace != "sandbox"
     decision: deny
+  # After untrusted text (logs, events) reached the session, every change needs a human (week 5).
+  - name: approve-tainted-writes
+    when: has(session.tainted) && session.tainted && !(req.verb in ["get", "list"])
+    decision: approve
   - name: approve-exec
     when: req.subresource == "exec"
     decision: approve

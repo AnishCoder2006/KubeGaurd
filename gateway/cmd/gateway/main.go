@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"log/slog"
@@ -15,12 +16,14 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"gopkg.in/yaml.v3"
 
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/agents"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/approval"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/dryrun"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/kube"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/pin"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/proxy"
 )
@@ -38,6 +41,11 @@ func main() {
 	approvalURL := flag.String("approval-url", "http://localhost:8090", "approval page base URL given to agents")
 	ratePerSec := flag.Float64("rate", 10, "tools/call per second per agent")
 	burst := flag.Int("burst", 30, "tools/call burst per agent")
+	toolPins := flag.String("tool-pins", "policies/tool-pins.json", "reviewed tool fingerprints (make pins)")
+	toolsPath := flag.String("tools", "policies/tools.yaml", "which tools return untrusted output")
+	maxOutput := flag.Int("max-output", 128<<10, "bytes of tool output one call may return")
+	upstreamCmd := flag.String("upstream-cmd", "", "run this MCP server instead of kubernetes-mcp-server (tests, e.g. the rug-pull server)")
+	writePins := flag.String("write-pins", "", "write the upstream's current tool fingerprints to this file and exit")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -64,6 +72,12 @@ func main() {
 
 	// --config verified for v0.1.3. Re-check with --help and refresh docs/tools-snapshot.json when bumping.
 	cmd := exec.Command("npx", "-y", "kubernetes-mcp-server@"+*upstreamVer, "--config", *upstreamConfig)
+	serverName, serverVersion := "kubernetes-mcp-server", *upstreamVer
+	if *upstreamCmd != "" {
+		f := strings.Fields(*upstreamCmd)
+		cmd = exec.Command(f[0], f[1:]...)
+		serverName, serverVersion = f[0], "custom"
+	}
 	// The MCP server and the gateway's own checks act as agent-sa, so RBAC and admission
 	// apply to everything. No agent kubeconfig, no gateway.
 	if *agentKubeconfig == "" {
@@ -75,6 +89,26 @@ func main() {
 	}
 	cmd.Env = append(withoutEnv(os.Environ(), "KUBECONFIG"), "KUBECONFIG="+*agentKubeconfig)
 
+	if *writePins != "" {
+		if err := writePinsFile(ctx, cmd, *writePins, serverName, serverVersion); err != nil {
+			fatal(log, "write tool pins", err)
+		}
+		log.Info("wrote tool pins: review the definitions, then commit the file", "file", *writePins)
+		return
+	}
+	pinsFile, err := pin.LoadFile(*toolPins)
+	if err != nil {
+		fatal(log, "load tool pins", err)
+	}
+	var toolsCfg struct {
+		Untrusted []string `yaml:"untrusted"`
+	}
+	if data, err := os.ReadFile(*toolsPath); err != nil {
+		fatal(log, "load tools file", err)
+	} else if err := yaml.Unmarshal(data, &toolsCfg); err != nil {
+		fatal(log, "load tools file", err)
+	}
+
 	if err := os.MkdirAll(filepath.Dir(*approvalsDB), 0o700); err != nil {
 		fatal(log, "approvals db dir", err)
 	}
@@ -84,6 +118,10 @@ func main() {
 	}
 	defer closeLogged(log, "approvals db", store)
 	approvals := &approval.Manager{Store: store, BaseURL: *approvalURL}
+	pins, err := pin.NewStore(pinsFile, store.DB())
+	if err != nil {
+		fatal(log, "tool pins store", err)
+	}
 	if len(reg.Approvers) == 0 {
 		log.Warn("no approver has a key: calls that need approval can never be approved")
 	}
@@ -92,6 +130,7 @@ func main() {
 		Policy: pol, Audit: auditLog, Roles: reg.Roles,
 		Approvals: approvals, Inspector: &dryrun.Inspector{Kube: kc},
 		RatePerSecond: *ratePerSec, Burst: *burst,
+		Pins: pins, UntrustedTools: toolsCfg.Untrusted, MaxOutputBytes: *maxOutput,
 	})
 	if err != nil {
 		fatal(log, "start gateway", err) // no upstream, no gateway
@@ -113,7 +152,7 @@ func main() {
 	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	approvalSrv := &http.Server{
 		Addr:              *approvalListen,
-		Handler:           approval.NewServer(approvals, reg.LookupApprover, auditLog, log).Handler(),
+		Handler:           approval.NewServer(approvals, reg.LookupApprover, auditLog, log).WithPins(pins).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -136,6 +175,29 @@ func main() {
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Error("server", "err", err)
 	}
+}
+
+// writePinsFile fingerprints the upstream's current tools into a pins file for a human to review.
+func writePinsFile(ctx context.Context, cmd *exec.Cmd, path, server, version string) error {
+	client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-pins", Version: "0.1.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = session.Close() }()
+	res, err := session.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		return err
+	}
+	f, err := pin.NewFile(server, version, res.Tools)
+	if err != nil {
+		return err
+	}
+	out, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(out, '\n'), 0o644)
 }
 
 func closeLogged(log *slog.Logger, what string, c interface{ Close() error }) {

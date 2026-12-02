@@ -50,6 +50,7 @@ jobs:
           curl -sf localhost:8080/healthz || { cat gateway.log; exit 1; }
       - run: make replay
       - run: make gateway-off
+      - run: make rugpull-demo # week 5: a tool that changes mid-run is blocked
       - run: make audit-verify
       - name: Keep the gateway log and audit log
         if: always()

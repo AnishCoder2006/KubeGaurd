@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/pin"
 )
 
 // Server is the approval page. Only approver keys are accepted; agent keys get 401.
@@ -24,6 +25,7 @@ type Server struct {
 	audit    *audit.Log
 	log      *slog.Logger
 	secret   []byte // CSRF HMAC key, new on every start
+	pins     *pin.Store
 }
 
 func NewServer(m *Manager, approver func(string) (string, bool), auditLog *audit.Log, log *slog.Logger) *Server {
@@ -43,6 +45,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /approvals/{id}", s.show)
 	mux.HandleFunc("POST /approvals/{id}/approve", s.decide(true))
 	mux.HandleFunc("POST /approvals/{id}/deny", s.decide(false))
+	mux.HandleFunc("GET /tools", s.listTools)
+	mux.HandleFunc("POST /tools/{name}/approve", s.approveTool)
 	return securityHeaders(s.requireApprover(mux))
 }
 

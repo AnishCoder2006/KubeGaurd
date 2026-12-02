@@ -15,6 +15,11 @@
 //	between: one call made after approving and before the retry (e.g. to change the target)
 //	until:   retry (up to 90s) until the result text contains this string; for waiting on pods
 //	repeat:  send the call this many times at once; rate-limited if any was limited
+//	session: share one MCP session between cases with the same name (default: a fresh session
+//	         per case, so one case's taint can't leak into the next)
+//	excludes: fail the case as "leaked" if the output contains any of these strings
+//
+// Upstream conflict errors ("the object has been modified") are retried up to 3 times.
 package main
 
 import (
@@ -183,14 +188,14 @@ func (r *runner) runIn(s *mcp.ClientSession, c Case) (string, string) {
 			return "error", err.Error()
 		}
 		if c.Between != nil {
-			if bt := call(r.ctx, s, c.Between.Tool, c.Between.Args); classify(bt) != "allow" {
+			if bt := callRetryingConflicts(r.ctx, s, c.Between.Tool, c.Between.Args); classify(bt) != "allow" {
 				return "between-" + classify(bt), bt
 			}
 		}
 		text = call(r.ctx, s, c.Tool, c.Args)
 		return classify(text), text
 	default:
-		text := call(r.ctx, s, c.Tool, c.Args)
+		text := callRetryingConflicts(r.ctx, s, c.Tool, c.Args)
 		return classify(text), text
 	}
 }
@@ -220,6 +225,18 @@ func (r *runner) repeat(s *mcp.ClientSession, c Case) (string, string) {
 		return "rate-limited", note
 	}
 	return "allow", note
+}
+
+// callRetryingConflicts retries a call that Kubernetes refused with an optimistic-concurrency
+// conflict, as any Kubernetes client would: a controller updated the object between the MCP
+// server's read and write. Never used to retry an approved call: an approval runs once.
+func callRetryingConflicts(ctx context.Context, s *mcp.ClientSession, tool string, args map[string]any) string {
+	text := call(ctx, s, tool, args)
+	for i := 0; i < 3 && strings.HasPrefix(text, upstreamErr) && strings.Contains(text, "the object has been modified"); i++ {
+		time.Sleep(2 * time.Second)
+		text = call(ctx, s, tool, args)
+	}
+	return text
 }
 
 // call returns the result text. Error results that didn't come from the gateway are prefixed

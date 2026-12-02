@@ -1,0 +1,9 @@
+# Fake credentials planted in a ConfigMap (week 5): reading it back through the gateway must not
+# show them. AKIAIOSFODNN7EXAMPLE is AWS's documented example key, not a real one.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: kg-leaky, namespace: sandbox }
+data:
+  DB_URL: "postgres://app:pa55w0rd-demo@db:5432/orders"
+  AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE"
+  password: "pa55w0rd-demo"
