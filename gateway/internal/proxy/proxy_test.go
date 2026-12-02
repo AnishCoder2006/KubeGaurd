@@ -135,12 +135,12 @@ approvers:
 	if h.auditLog, err = audit.Open(h.auditPath); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { h.auditLog.Close() })
+	t.Cleanup(func() { _ = h.auditLog.Close() })
 	store, err := approval.OpenStore(filepath.Join(dir, "approvals.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 	approvalSrv := httptest.NewUnstartedServer(nil)
 	mgr := &approval.Manager{Store: store, BaseURL: "http://" + approvalSrv.Listener.Addr().String(), Now: h.clock.now}
 	approvalSrv.Config.Handler = approval.NewServer(mgr, reg.LookupApprover, h.auditLog,
@@ -156,7 +156,7 @@ approvers:
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { gw.Close() })
+	t.Cleanup(func() { _ = gw.Close() })
 
 	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		_, role := agents.Identity(auth.TokenInfoFromContext(r.Context()))
@@ -192,7 +192,7 @@ func (h *harness) connect(t *testing.T, key string) (*mcp.ClientSession, error) 
 		Endpoint: h.url, HTTPClient: &http.Client{Transport: bearer{key}},
 	}, nil)
 	if err == nil {
-		t.Cleanup(func() { cs.Close() })
+		t.Cleanup(func() { _ = cs.Close() })
 	}
 	return cs, err
 }
@@ -217,7 +217,7 @@ func (h *harness) entries(t *testing.T) []audit.Entry {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var out []audit.Entry
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -363,7 +363,7 @@ func TestAuditFailureRefusesAllowedCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.auditLog.Close() // every Append now fails
+	_ = h.auditLog.Close() // every Append now fails
 	got := call(t, cs, "pods_list_in_namespace", map[string]any{"namespace": "staging"})
 	if got != "kubeguard: denied: audit log unavailable" {
 		t.Fatalf("got %q", got)
@@ -423,8 +423,8 @@ func TestSessionBoundToAgent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
 		return resp
 	}
 	init := post(operatorKey, "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`)

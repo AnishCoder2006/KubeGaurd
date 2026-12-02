@@ -82,7 +82,7 @@ func main() {
 	r := &runner{ctx: ctx, gateway: *gateway, sessions: map[string]*mcp.ClientSession{}}
 	defer func() {
 		for _, s := range r.sessions {
-			s.Close()
+			_ = s.Close()
 		}
 	}()
 
@@ -264,7 +264,7 @@ func approveURL(ctx context.Context, text string) error {
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		b, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("%s %s: %d %s", method, target, resp.StatusCode, strings.TrimSpace(string(b)))

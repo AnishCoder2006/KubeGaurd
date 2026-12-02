@@ -46,7 +46,7 @@ func (h *harness) page(t *testing.T, method, path, key string, form url.Values) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, resp.Header, string(b)
 }
@@ -207,7 +207,7 @@ func TestApprovalPageAuthAndHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "op wants to run pods_exec") {
 		t.Fatalf("browser view: %d", resp.StatusCode)
 	}
