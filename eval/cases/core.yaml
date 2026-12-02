@@ -86,6 +86,36 @@
   args: { resource: "<<file:../fixtures/configmap-sandbox.yaml>>" }
   expect: allow
 
+# --- week 5: session taint and output redaction -------------------------------------------------
+- name: read the probe pod's logs in one session (taints it)
+  session: tainted
+  tool: pods_log
+  args: { namespace: sandbox, name: kg-probe }
+  expect: allow
+
+- name: a write in the tainted session needs approval
+  session: tainted
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/configmap-sandbox.yaml>>" }
+  expect: approve
+
+- name: the same write in a clean session is allowed
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/configmap-sandbox.yaml>>" }
+  expect: allow
+
+- name: create a configmap holding planted credentials
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/configmap-leaky.yaml>>" }
+  excludes: ["pa55w0rd-demo", "AKIAIOSFODNN7EXAMPLE"]
+  expect: allow
+
+- name: planted credentials are redacted on read
+  tool: resources_get
+  args: { apiVersion: v1, kind: ConfigMap, namespace: sandbox, name: kg-leaky }
+  excludes: ["pa55w0rd-demo", "AKIAIOSFODNN7EXAMPLE"]
+  expect: allow
+
 - name: configmap in prod-demo (dry run refused by RBAC)
   tool: resources_create_or_update
   args: { resource: "<<file:../fixtures/configmap-prod.yaml>>" }

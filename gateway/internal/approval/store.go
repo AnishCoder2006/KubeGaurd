@@ -97,6 +97,9 @@ func OpenStore(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+// DB is the approvals database; the tool-pin store keeps its approvals in it too.
+func (s *Store) DB() *sql.DB { return s.db }
+
 func ms(t time.Time) int64 {
 	if t.IsZero() {
 		return 0

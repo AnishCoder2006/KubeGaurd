@@ -100,10 +100,49 @@ gap: kubernetes-mcp-server reads `deployments/scale` before updating it, and age
 on it, so every scale failed at the cluster. `get` on `deployments/scale` was added in all three
 namespaces.
 
+## Tool pinning: fingerprints in git, re-checked on every call (week 5)
+Each upstream tool's whole definition (everything but `_meta`) is hashed as SHA-256 of its
+RFC 8785 canonical JSON. The reviewed fingerprints live in `policies/tool-pins.json`
+(`make pins`, then review the diff and commit): that review is the "human looks at the first
+fingerprint" step pinning alone can't give. On every call the gateway re-lists the upstream tools
+(concurrent refreshes share one) and refuses a tool whose definition changed or that the pins don't
+know, with `tool quarantined`, audited once per definition. An approver can trust one exact new
+fingerprint on the approval page (`/tools`, with a diff of the old and new definition); that is
+stored in SQLite until the pins file is regenerated. Why every call and not only on
+`notifications/tools/list_changed`: a test with only the notification let the very next call
+through; the per-call check makes "blocked mid-run" deterministic. If the pin store can't be read,
+calls are refused. `make rugpull-demo` runs the gateway against a server that rewrites a tool's
+description after its first call and checks the next call is blocked.
+
+## Session taint from untrusted output (week 5)
+`policies/tools.yaml` lists tools whose output anyone could have written (pod logs, events, node
+logs). Once one returns output in an MCP session, the session is tainted (audited once) and
+`session.tainted` is true for the policy: rule `approve-tainted-writes` sends every later change in
+that session to a human. Reads stay allowed. Deliberately coarse: matching the untrusted text inside
+later arguments fails as soon as the AI rewords it.
+
+## Output redaction and size cap (week 5)
+Every upstream result is filtered before the agent sees it: private keys, JWTs, AWS/GitHub/Slack/
+Google keys, bearer tokens, URL passwords, and `password|secret|token|api_key...: value` fields are
+replaced with `[REDACTED]`, and text is cut at `--max-output` (128 KiB). Filtering is audited
+(`output-filtered`, with the count and whether it was cut). The key pattern must start at a word
+boundary and the value must be on the same line: an earlier version matched `serviceAccountToken:`
+in every pod spec and masked the next line. Checked against a 617 KB dump of the k3d cluster's
+pods, deployments, ConfigMaps and events: only the planted test values match.
+
 ## Known limits
 - The agent-sa token lasts 1 hour and the MCP server reads it once at startup: rerun
   `make agent-kubeconfig` and restart the gateway when it expires.
-- The tool list is copied once at startup; tool changes are not noticed until week 5 (fingerprinting).
+- Tool definitions are re-checked on every call, but agents still see the definitions mirrored at
+  startup in tools/list. A newly added upstream tool, even once approved, needs a gateway restart
+  before agents can call it.
+- Pinning catches changes, not a tool that was malicious from day one: the first fingerprint is
+  trusted because a human reviewed it (policies/tool-pins.json in git).
+- Session taint is per MCP session. An agent that opens a new session after reading logs starts
+  clean; the taint stops a poisoned conversation, not a determined agent (RBAC, admission and the
+  other rules still apply).
+- Redaction is pattern-based. It misses secrets in unusual formats and is a safety net behind
+  RBAC (agent-sa can't read Secrets) and the deny-secret-access rule, not a guarantee.
 - Agent keys and approver keys don't expire. Rotate by replacing the hash and restarting the gateway.
 - The approval page is plain HTTP on :8090. Keys cross the network in clear unless it stays on
   localhost or sits behind TLS. Same for the agent endpoint on :8080.

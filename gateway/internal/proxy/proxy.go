@@ -17,16 +17,19 @@ import (
 	"log/slog"
 	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/agents"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/approval"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/normalize"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/pin"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
 )
 
@@ -49,9 +52,15 @@ type Config struct {
 	Roles     map[string][]string // role -> tool names that role may see and call
 	Approvals *approval.Manager
 	Inspector Inspector
+	Pins      *pin.Store // tool fingerprints; changed or unknown tools are quarantined
 	// RatePerSecond and Burst bound tools/call per agent (token bucket). Zero means 10/s, burst 30.
 	RatePerSecond float64
 	Burst         int
+	// UntrustedTools return text anyone could have written (logs, events). Reading one taints
+	// the session: policy sees session.tainted and every later write needs a human.
+	UntrustedTools []string
+	// MaxOutputBytes caps the text one call returns to the agent. Zero means 128 KiB.
+	MaxOutputBytes int
 }
 
 type Gateway struct {
@@ -68,22 +77,25 @@ type Gateway struct {
 	burst    int
 	limitsMu sync.Mutex
 	limits   map[string]*rate.Limiter // per agent, shared by all of that agent's sessions
+
+	pins        *pin.Store
+	refresh     singleflight.Group
+	reportMu    sync.Mutex
+	quarantined map[string]string // tool -> fingerprint already reported, so each change is audited once
+	untrusted   map[string]bool
+	maxOutput   int
+	taintMu     sync.Mutex
+	tainted     map[string]time.Time // MCP session ID -> when it was tainted
 }
 
 // New starts the upstream MCP server as a stdio child process and mirrors its tools,
 // one server per role.
 func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gateway, error) {
-	if cfg.Policy == nil || cfg.Audit == nil || len(cfg.Roles) == 0 || cfg.Approvals == nil || cfg.Inspector == nil {
-		return nil, errors.New("policy, audit log, roles, approvals and inspector are all required")
+	if cfg.Policy == nil || cfg.Audit == nil || len(cfg.Roles) == 0 || cfg.Approvals == nil ||
+		cfg.Inspector == nil || cfg.Pins == nil {
+		return nil, errors.New("policy, audit log, roles, approvals, inspector and pins are all required")
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-upstream", Version: "0.1.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
-	if err != nil {
-		return nil, fmt.Errorf("connect upstream: %w", err)
-	}
-
 	g := &Gateway{
-		upstream:  session,
 		servers:   map[string]*mcp.Server{},
 		roles:     cfg.Roles,
 		policy:    cfg.Policy,
@@ -94,7 +106,35 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 		rate:      rate.Limit(cfg.RatePerSecond),
 		burst:     cfg.Burst,
 		limits:    map[string]*rate.Limiter{},
+
+		pins:        cfg.Pins,
+		quarantined: map[string]string{},
+		untrusted:   map[string]bool{},
+		maxOutput:   cfg.MaxOutputBytes,
+		tainted:     map[string]time.Time{},
 	}
+	for _, t := range cfg.UntrustedTools {
+		g.untrusted[t] = true
+	}
+	if g.maxOutput <= 0 {
+		g.maxOutput = 128 << 10
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-upstream", Version: "0.1.0"}, &mcp.ClientOptions{
+		// A rug pull usually comes with this notification. Calls re-check the pins anyway; this
+		// only makes the quarantine show up (log, audit, approval page) before the next call.
+		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
+			go func() {
+				if err := g.refreshPins(context.Background()); err != nil {
+					g.log.Error("refresh tool pins", "err", err)
+				}
+			}()
+		},
+	})
+	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("connect upstream: %w", err)
+	}
+	g.upstream = session
 	if g.rate <= 0 {
 		g.rate = 10
 	}
@@ -110,6 +150,10 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 	upstreamTools := map[string]*mcp.Tool{}
 	for _, t := range tools.Tools {
 		upstreamTools[t.Name] = t
+	}
+	if err := g.checkPins(ctx, tools.Tools); err != nil {
+		_ = session.Close() // the pins error is the one to report
+		return nil, err
 	}
 	for role, names := range cfg.Roles {
 		s := mcp.NewServer(&mcp.Implementation{Name: "kubeguard", Version: "0.1.0"}, nil)
@@ -243,6 +287,29 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 			return refuse(policy.Deny, "role", "denied", Denied(fmt.Sprintf("role %q may not call %s", role, name)))
 		}
 
+		// The upstream's tools are re-checked against their pinned fingerprints on every call, so a
+		// tool that changes mid-run is blocked on its very next call.
+		if err := g.refreshPins(ctx); err != nil {
+			g.log.Error("refresh tool pins", "err", err)
+			return refuse(policy.Deny, "pins-unavailable", "denied", Denied("tool fingerprints could not be checked"))
+		}
+		st, offered := g.pins.Lookup(name)
+		if !offered {
+			return refuse(policy.Deny, "tool-removed", "denied", Denied("the upstream server no longer offers "+name))
+		}
+		entry.Fingerprint = st.Fingerprint
+		if !st.Trusted {
+			return refuse(policy.Deny, "tool-quarantined", "denied", Denied(fmt.Sprintf(
+				"tool quarantined: its definition is %s since it was pinned (fingerprint %.12s); an approver must review it at %s/tools",
+				st.Reason, st.Fingerprint, strings.TrimSuffix(g.approvals.BaseURL, "/"))))
+		}
+
+		sessionID := ""
+		if req.Session != nil {
+			sessionID = req.Session.ID()
+		}
+		entry.Session = sessionID
+
 		reqs, err := normalize.Normalize(name, req.Params.Arguments)
 		if err != nil {
 			// The error text goes back to the agent only; it can quote parts of the arguments.
@@ -250,7 +317,9 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 		}
 		entry.Requests = reqs
 
-		decision, rule := g.policy.Decide(reqs, map[string]any{"agent": agent, "role": role})
+		decision, rule := g.policy.Decide(reqs, map[string]any{
+			"agent": agent, "role": role, "id": sessionID, "tainted": g.isTainted(sessionID),
+		})
 		switch decision {
 		case policy.Deny:
 			return refuse(decision, rule, "denied", Denied("rule "+rule))
@@ -307,6 +376,19 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		res, err := g.upstream.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: req.Params.Arguments})
+		if res != nil {
+			if n, cut := g.filterOutput(res); n > 0 || cut {
+				filtered := entry
+				filtered.Outcome, filtered.Redactions, filtered.Truncated = "output-filtered", n, cut
+				g.record(filtered)
+			}
+		}
+		if g.untrusted[name] && g.taint(sessionID) {
+			// Untrusted text reached this session: from now on every write in it needs a human.
+			tainted := entry
+			tainted.Outcome, tainted.Rule = "session-tainted", "untrusted-output"
+			g.record(tainted)
+		}
 		outcome := "forwarded"
 		if err != nil || (res != nil && res.IsError) {
 			// Second entry for the same call: the first proves intent, this one records the result.

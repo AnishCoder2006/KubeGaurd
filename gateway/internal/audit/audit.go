@@ -24,6 +24,10 @@ type Entry struct {
 	Outcome       string              `json:"outcome"` // forwarded, upstream-error, denied, approval-required, ...
 	ApprovalID    string              `json:"approval_id,omitempty"`
 	Approver      string              `json:"approver,omitempty"`
+	Session       string              `json:"session,omitempty"`     // MCP session ID
+	Fingerprint   string              `json:"fingerprint,omitempty"` // tool definition fingerprint at call time
+	Redactions    int                 `json:"redactions,omitempty"`  // secret-looking values masked in the output
+	Truncated     bool                `json:"truncated,omitempty"`   // output cut at the size cap
 	Prev          string              `json:"prev"`
 	Hash          string              `json:"hash"`
 }

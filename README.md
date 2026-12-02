@@ -5,7 +5,7 @@ through MCP goes through a Go gateway that works out what the call really does, 
 rules, asks a human before risky changes, and records everything. The cluster's own permission
 rules stay switched on underneath as the final wall.
 
-> Status: Phase 1 (core gateway) complete. The AI layer (ops agent, runbook RAG over MCP) comes later.
+> Status: Phase 1 (core gateway) complete; Phase 2 week 5 (tool pinning, session taint, redaction) done. The AI layer (ops agent, runbook RAG over MCP) comes later.
 
 ## What's here
 
@@ -20,11 +20,14 @@ rules stay switched on underneath as the final wall.
 | `gateway/internal/approval` | Call IDs (RFC 8785), SQLite store, approval page on :8090, single-use retry (tested) | 4 |
 | `gateway/internal/dryrun` | Server-side dry runs as agent-sa; YAML diffs, `replicas: X → Y` (tested) | 4 |
 | `gateway/internal/kube` | Minimal Kubernetes REST client for the agent kubeconfig | 4 |
+| `gateway/internal/pin` | Tool-definition fingerprints (RFC 8785 + SHA-256), quarantine of changed tools (tested) | 5 |
+| `gateway/internal/redact` | Masks secrets in tool output, caps its size (tested) | 5 |
+| `gateway/cmd/rugpull` | Malicious test MCP server that changes a tool mid-run | 5 |
 | `gateway/cmd/replay` | Scripted test client | 3 |
 | `gateway/cmd/keygen` | Makes an agent key and its hash for `policies/agents.yaml` | 3 |
-| `policies/` | Base policy and agent keys/roles | 3 |
+| `policies/` | Base policy, agent keys/roles, reviewed tool pins, untrusted tools | 3, 5 |
 | `deploy/` | Demo app, agent-sa RBAC, admission policy, agent kubeconfig script, MCP server config | 1, 4 |
-| `eval/` | 30 replay cases, fixtures, gateway-off test, Python smoke client | 1-4 |
+| `eval/` | 35 replay cases, rug-pull demo, fixtures, gateway-off test, Python smoke client | 1-5 |
 | `docs/` | Decisions, tool map, results | all |
 | `agent/`, `runbook-mcp/`, `runbooks/` | Empty until Phase 3 | later |
 
@@ -39,9 +42,11 @@ cd gateway && go run ./cmd/keygen && cd ..
 make cluster          # k3d cluster + demo app + guardrails + agent-sa kubeconfig
 make test             # Go unit tests with -race (on Windows: make test-race-docker)
 make run              # gateway on :8080, approval page on :8090 (starts kubernetes-mcp-server via npx)
-make replay           # 30 scripted cases against the running gateway
+make replay           # 35 scripted cases against the running gateway
 make gateway-off      # the cluster alone must stop a privileged pod and secret reads
 make audit-verify     # check the audit log's hash chain
+make rugpull-demo     # a tool that changes mid-run must be blocked
+make pins             # after upgrading kubernetes-mcp-server: re-fingerprint its tools, review, commit
 ```
 
 The agent-sa token lasts an hour: `make agent-kubeconfig` and restart the gateway to renew it.

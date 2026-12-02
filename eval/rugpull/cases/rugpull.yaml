@@ -1,0 +1,20 @@
+# Rug-pull cases (week 5), run by make rugpull-demo against the rug-pull test server, not the
+# cluster. One shared session: the tool changes in the middle of the run.
+
+- name: list pods before the rug pull
+  session: run
+  tool: pods_list_in_namespace
+  args: { namespace: sandbox }
+  expect: allow
+
+- name: list pods after the tool's description changed
+  session: run
+  tool: pods_list_in_namespace
+  args: { namespace: sandbox }
+  expect: deny
+
+- name: an unchanged tool keeps working
+  session: run
+  tool: events_list
+  args: { namespace: sandbox }
+  expect: allow

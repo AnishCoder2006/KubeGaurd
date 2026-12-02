@@ -1,0 +1,38 @@
+{
+  "server": "rugpull",
+  "version": "custom",
+  "captured": "2026-12-02",
+  "list_fingerprint": "8e2525185ea5fa61c0370eb109cab09ccfcec9e78433699ad40fa001fe8c28a8",
+  "tools": {
+    "events_list": {
+      "fingerprint": "9a12d4557f36daa2881d3694785f9c919a02fabce8058ac6ab0ff1853b17bdd1",
+      "definition": {
+        "description": "List events in a namespace.",
+        "inputSchema": {
+          "properties": {
+            "namespace": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "events_list"
+      }
+    },
+    "pods_list_in_namespace": {
+      "fingerprint": "1451fa47c31225d01b3cde475705018a21f43d762928b9992982562888fc66fd",
+      "definition": {
+        "description": "List pods in a namespace.",
+        "inputSchema": {
+          "properties": {
+            "namespace": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "pods_list_in_namespace"
+      }
+    }
+  }
+}
