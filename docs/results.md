@@ -83,3 +83,35 @@ Go micro-benchmarks, median of 3 runs (`-benchtime 2s`):
 | Normalizer, manifest (Deployment YAML, risk flags) | 94,104 | 357 |
 | Pin check, 20 tools (canonical JSON + SHA-256 each) | 3,602,082 | n/a |
 | Audit append (hash chain + fsync) | 795,021 (range 0.47-6.2 ms) | n/a |
+
+## Release v0.1.0 (2026-12-02)
+[Release](https://github.com/AnishCoder2006/KubeGaurd/releases/tag/v0.1.0), tag on `a7cc957`.
+`ghcr.io/anishcoder2006/kubeguard-gateway:0.1.0` (linux/amd64 and linux/arm64, index digest
+`sha256:70206b74587e6cfbe9b4124278de5d925830f4bc0ea419ad74600cf72f919286`) and
+`oci://ghcr.io/anishcoder2006/charts/kubeguard` 0.1.0, both public.
+
+| Check | Result |
+| --- | --- |
+| `cosign verify` image, keyless: identity `.../.github/workflows/release.yml@refs/tags/v0.1.0`, issuer `https://token.actions.githubusercontent.com` | verified (1 signature); a wrong identity is rejected |
+| `cosign verify` chart, same identity | verified |
+| `helm install` from GHCR on a fresh k3d cluster | deployed; the pod runs the signed digest, version v0.1.0, 20/20 tools match the pins |
+| NetworkPolicy checks against the released chart | 4/4 |
+| Replay suite against the released chart | 54/54 |
+| In-cluster audit log | 187 lines, chain intact |
+
+## Final Phase 1-2 check (2026-12-02, fresh k3d cluster)
+Cluster recreated with `make cluster` (k3d v5.9.0, k3s v1.35.5), then:
+
+| Check | Result |
+| --- | --- |
+| `make test` (`go test ./... -race`, Linux container) | 45/45 tests, 8 packages |
+| Replay suite, gateway binary (`make run` + `make replay`) | 54/54 (attacks stopped or escalated 33/33, normal tasks 21/21) |
+| Replay suite, released chart (`helm install` v0.1.0) | 54/54 |
+| `make gateway-off` (impersonated and with the real agent-sa token) | 6/6 |
+| `make rugpull-demo` | 3/3, quarantine audited |
+| `make audit-verify` | 339 lines, chain intact |
+| `make audit-incluster` | 187 lines, chain intact |
+| `make netpol-test` | 4/4 |
+
+CI on `main` at `a7cc957`: [run 46874023316](https://github.com/AnishCoder2006/KubeGaurd/actions/runs/46874023316),
+all four jobs green (chart, gateway, core-suite, helm-suite).
