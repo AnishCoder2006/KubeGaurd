@@ -370,6 +370,45 @@ func TestAuditFailureRefusesAllowedCall(t *testing.T) {
 	}
 }
 
+func TestRateLimitPerAgent(t *testing.T) {
+	h := start(t) // defaults: 10/s, burst 30
+	op, _ := h.connect(t, operatorKey)
+	view, _ := h.connect(t, viewerKey)
+	var wg sync.WaitGroup
+	results := make(chan string, 100)
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- call(t, op, "pods_list_in_namespace", map[string]any{"namespace": "staging"})
+		}()
+	}
+	wg.Wait()
+	close(results)
+	limited := 0
+	for r := range results {
+		if strings.HasPrefix(r, "kubeguard: denied: rate limited") {
+			limited++
+		}
+	}
+	if limited < 50 {
+		t.Fatalf("only %d of 100 rapid calls were rate limited", limited)
+	}
+	// Another agent has its own bucket.
+	if got := call(t, view, "pods_list_in_namespace", map[string]any{"namespace": "staging"}); got != "upstream: pods_list_in_namespace" {
+		t.Fatalf("viewer was limited by the operator's calls: %q", got)
+	}
+	n := 0
+	for _, e := range h.entries(t) {
+		if e.Rule == "rate-limit" && e.Agent == "op" {
+			n++
+		}
+	}
+	if n != limited {
+		t.Fatalf("%d rate-limit audit entries for %d limited calls", n, limited)
+	}
+}
+
 func TestSessionBoundToAgent(t *testing.T) {
 	h := start(t)
 	post := func(key, session, body string) *http.Response {

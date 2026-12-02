@@ -7,18 +7,23 @@ NAMESPACES = sandbox staging prod-demo
 -include .env
 export KUBEGUARD_AGENT_KEY KUBEGUARD_VIEWER_KEY KUBEGUARD_APPROVER_KEY
 
-.PHONY: cluster cluster-create cluster-config cluster-down restricted agent-kubeconfig build run test lint replay audit-verify gateway-off
+.PHONY: cluster cluster-create cluster-setup cluster-config demo-ready cluster-down restricted agent-kubeconfig build run test test-race-docker lint replay audit-verify gateway-off
 
-# Laptop: create a k3d cluster and configure it.
-cluster: cluster-create cluster-config
+# Laptop: create a k3d cluster, then the same setup CI runs on kind.
+cluster: cluster-create cluster-setup agent-kubeconfig
+
+# Any cluster (k3d on the laptop, kind in CI): demo app, guardrails, wait until the demo is up.
+cluster-setup: cluster-config restricted demo-ready
 
 # Bind the API to 127.0.0.1: on Windows the default host.docker.internal can resolve to an unreachable IP.
 cluster-create:
 	k3d cluster create $(CLUSTER) --api-port 127.0.0.1:6550 --wait
 
-# Works on any cluster (k3d on the laptop, kind in CI).
 cluster-config:
 	kubectl apply -f deploy/k8s/demo.yaml
+
+demo-ready:
+	for ns in $(NAMESPACES); do kubectl wait --for=condition=Available deploy --all -n $$ns --timeout=300s || exit 1; done
 
 # Week 4: cluster guardrails.
 restricted:
@@ -41,6 +46,10 @@ run: build
 
 test:
 	cd gateway && go test ./... -race
+
+# -race needs cgo; on Windows without a C compiler, run it in a Linux container instead.
+test-race-docker:
+	docker run --rm -v "$(CURDIR):/src" -w /src/gateway golang:1.27 go test ./... -race -count=1
 
 lint:
 	cd gateway && go vet ./... && golangci-lint run

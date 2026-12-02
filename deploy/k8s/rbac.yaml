@@ -15,7 +15,7 @@ rules:
     resources: [pods, pods/log, events, services, configmaps]
     verbs: [get, list, watch]
   - apiGroups: [apps]
-    resources: [deployments, replicasets]
+    resources: [deployments, deployments/scale, replicasets]   # kubernetes-mcp-server reads scale before updating it
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [pods/exec]
@@ -45,7 +45,7 @@ rules:
     resources: [pods, pods/log, events, services, configmaps]
     verbs: [get, list, watch]
   - apiGroups: [apps]
-    resources: [deployments, replicasets]
+    resources: [deployments, deployments/scale, replicasets]   # kubernetes-mcp-server reads scale before updating it
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [configmaps]
@@ -68,7 +68,7 @@ rules:
     resources: [pods, pods/log, events, services, configmaps]
     verbs: [get, list, watch]
   - apiGroups: [apps]
-    resources: [deployments, replicasets]
+    resources: [deployments, deployments/scale, replicasets]   # kubernetes-mcp-server reads scale before updating it
     verbs: [get, list, watch]
   - apiGroups: [apps]
     resources: [deployments, deployments/scale]

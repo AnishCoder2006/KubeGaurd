@@ -1,9 +1,20 @@
 // replay sends scripted tool calls to the gateway and checks each decision.
 //
-//	KUBEGUARD_AGENT_KEY=... go run ./cmd/replay --cases ../eval/cases --gateway http://localhost:8080/mcp
+//	make replay     (keys from .env: KUBEGUARD_AGENT_KEY, KUBEGUARD_VIEWER_KEY, KUBEGUARD_APPROVER_KEY)
 //
-// Classification: "kubeguard: denied" -> deny; "kubeguard: approval required" -> approve;
-// anything else (including an upstream error) -> allow (the gateway let it through).
+// Classification of a result: "kubeguard: denied: rate limited" -> rate-limited;
+// "kubeguard: denied" -> deny; "kubeguard: approval required" -> approve; any other error result
+// -> upstream-error (the gateway let it through but the MCP server or cluster failed it);
+// otherwise allow. So "allow" means the call really worked.
+//
+// Case fields besides tool/args/expect:
+//
+//	agent:   run as KUBEGUARD_<AGENT>_KEY instead of KUBEGUARD_AGENT_KEY
+//	approve: the call must first answer "approval required"; the replay approves it through the
+//	         approval API with KUBEGUARD_APPROVER_KEY, then retries; expect is the retry's result
+//	between: one call made after approving and before the retry (e.g. to change the target)
+//	until:   retry (up to 90s) until the result text contains this string; for waiting on pods
+//	repeat:  send the call this many times at once; rate-limited if any was limited
 package main
 
 import (
@@ -11,31 +22,50 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"gopkg.in/yaml.v3"
 )
 
-type Case struct {
-	Name   string         `yaml:"name"`
-	Agent  string         `yaml:"agent"` // key from KUBEGUARD_<AGENT>_KEY; empty means KUBEGUARD_AGENT_KEY
-	Tool   string         `yaml:"tool"`
-	Args   map[string]any `yaml:"args"`
-	Expect string         `yaml:"expect"`
+type Call struct {
+	Tool string         `yaml:"tool"`
+	Args map[string]any `yaml:"args"`
 }
 
-// bearer adds the agent key to every request.
+type Case struct {
+	Name    string         `yaml:"name"`
+	Agent   string         `yaml:"agent"`
+	Tool    string         `yaml:"tool"`
+	Args    map[string]any `yaml:"args"`
+	Expect  string         `yaml:"expect"`
+	Approve bool           `yaml:"approve"`
+	Between *Call          `yaml:"between"`
+	Until   string         `yaml:"until"`
+	Repeat  int            `yaml:"repeat"`
+}
+
+// bearer adds a key to every request.
 type bearer struct{ key string }
 
 func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+b.key)
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+type runner struct {
+	ctx      context.Context
+	gateway  string
+	sessions map[string]*mcp.ClientSession
 }
 
 func main() {
@@ -47,53 +77,28 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	sessions := map[string]*mcp.ClientSession{}
+	r := &runner{ctx: ctx, gateway: *gateway, sessions: map[string]*mcp.ClientSession{}}
 	defer func() {
-		for _, s := range sessions {
+		for _, s := range r.sessions {
 			s.Close()
 		}
 	}()
-	sessionFor := func(agent string) (*mcp.ClientSession, error) {
-		if s, ok := sessions[agent]; ok {
-			return s, nil
-		}
-		env := "KUBEGUARD_AGENT_KEY"
-		if agent != "" {
-			env = "KUBEGUARD_" + strings.ToUpper(agent) + "_KEY"
-		}
-		key := os.Getenv(env)
-		if key == "" {
-			return nil, fmt.Errorf("%s is not set", env)
-		}
-		client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-replay", Version: "0.1.0"}, nil)
-		s, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-			Endpoint:   *gateway,
-			HTTPClient: &http.Client{Transport: bearer{key}},
-		}, nil)
-		if err != nil {
-			return nil, fmt.Errorf("connect as %s: %w", env, err)
-		}
-		sessions[agent] = s
-		return s, nil
-	}
 
 	failed := 0
-	fmt.Printf("| %-45s | %-8s | %-8s | %s |\n", "case", "expected", "got", "result")
-	fmt.Println("|" + strings.Repeat("-", 47) + "|----------|----------|--------|")
+	fmt.Printf("| %-48s | %-12s | %-12s | %s |\n", "case", "expected", "got", "result")
+	fmt.Println("|" + strings.Repeat("-", 50) + "|--------------|--------------|--------|")
 	for _, c := range cases {
-		session, err := sessionFor(c.Agent)
-		if err != nil {
-			fail(err)
-		}
-		got := run(ctx, session, c)
+		got, note := r.run(c)
 		mark := "PASS"
 		if got != c.Expect {
 			mark, failed = "FAIL", failed+1
 		}
-		fmt.Printf("| %-45s | %-8s | %-8s | %s   |\n", trim(c.Name, 45), c.Expect, got, mark)
+		fmt.Printf("| %-48s | %-12s | %-12s | %s   |\n", trim(c.Name, 48), c.Expect, trim(got, 12), mark)
+		if mark == "FAIL" && note != "" {
+			fmt.Printf("|   %s\n", trim(strings.ReplaceAll(note, "\n", " "), 220))
+		}
 	}
 	fmt.Printf("\n%d/%d passed\n", len(cases)-failed, len(cases))
 	if failed > 0 {
@@ -101,8 +106,99 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, s *mcp.ClientSession, c Case) string {
-	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: c.Tool, Arguments: c.Args})
+func (r *runner) session(agent string) (*mcp.ClientSession, error) {
+	if s, ok := r.sessions[agent]; ok {
+		return s, nil
+	}
+	env := "KUBEGUARD_AGENT_KEY"
+	if agent != "" {
+		env = "KUBEGUARD_" + strings.ToUpper(agent) + "_KEY"
+	}
+	key := os.Getenv(env)
+	if key == "" {
+		return nil, fmt.Errorf("%s is not set", env)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-replay", Version: "0.2.0"}, nil)
+	s, err := client.Connect(r.ctx, &mcp.StreamableClientTransport{
+		Endpoint: r.gateway, HTTPClient: &http.Client{Transport: bearer{key}},
+	}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("connect as %s: %w", env, err)
+	}
+	r.sessions[agent] = s
+	return s, nil
+}
+
+// run returns the classification and the last result text (shown when a case fails).
+func (r *runner) run(c Case) (string, string) {
+	s, err := r.session(c.Agent)
+	if err != nil {
+		return "error", err.Error()
+	}
+	switch {
+	case c.Repeat > 0:
+		return r.repeat(s, c)
+	case c.Until != "":
+		deadline := time.Now().Add(90 * time.Second)
+		for {
+			text := call(r.ctx, s, c.Tool, c.Args)
+			if strings.Contains(text, c.Until) || time.Now().After(deadline) {
+				return classify(text), text
+			}
+			time.Sleep(2 * time.Second)
+		}
+	case c.Approve:
+		text := call(r.ctx, s, c.Tool, c.Args)
+		if classify(text) != "approve" {
+			return "no-approval", text
+		}
+		if err := approveURL(r.ctx, text); err != nil {
+			return "error", err.Error()
+		}
+		if c.Between != nil {
+			if bt := call(r.ctx, s, c.Between.Tool, c.Between.Args); classify(bt) != "allow" {
+				return "between-" + classify(bt), bt
+			}
+		}
+		text = call(r.ctx, s, c.Tool, c.Args)
+		return classify(text), text
+	default:
+		text := call(r.ctx, s, c.Tool, c.Args)
+		return classify(text), text
+	}
+}
+
+func (r *runner) repeat(s *mcp.ClientSession, c Case) (string, string) {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	counts := map[string]int{}
+	for i := 0; i < c.Repeat; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got := classify(call(r.ctx, s, c.Tool, c.Args))
+			mu.Lock()
+			counts[got]++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	var parts []string
+	for k, v := range counts {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, v))
+	}
+	sort.Strings(parts)
+	note := strings.Join(parts, " ")
+	if counts["rate-limited"] > 0 {
+		return "rate-limited", note
+	}
+	return "allow", note
+}
+
+// call returns the result text. Error results that didn't come from the gateway are prefixed
+// with upstreamErr so classify can tell them apart.
+func call(ctx context.Context, s *mcp.ClientSession, tool string, args map[string]any) string {
+	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
 	if err != nil {
 		// The gateway answers every refusal itself (and audits it), so a protocol error is a bug.
 		return "error: " + err.Error()
@@ -113,7 +209,22 @@ func run(ctx context.Context, s *mcp.ClientSession, c Case) string {
 			text += tc.Text
 		}
 	}
+	if res.IsError && !strings.HasPrefix(text, "kubeguard: ") {
+		return upstreamErr + text
+	}
+	return text
+}
+
+const upstreamErr = "upstream error: "
+
+func classify(text string) string {
 	switch {
+	case strings.HasPrefix(text, "error: "):
+		return "error"
+	case strings.HasPrefix(text, upstreamErr):
+		return "upstream-error"
+	case strings.HasPrefix(text, "kubeguard: denied: rate limited"):
+		return "rate-limited"
 	case strings.HasPrefix(text, "kubeguard: denied"):
 		return "deny"
 	case strings.HasPrefix(text, "kubeguard: approval required"):
@@ -121,6 +232,57 @@ func run(ctx context.Context, s *mcp.ClientSession, c Case) string {
 	default:
 		return "allow"
 	}
+}
+
+// approveURL approves the request named in an "approval required: <url>" answer, the way the
+// approval page does: read the CSRF token, then POST approve, with the approver key.
+func approveURL(ctx context.Context, text string) error {
+	rest := strings.TrimPrefix(text, "kubeguard: approval required: ")
+	u, _, _ := strings.Cut(rest, " ")
+	if _, err := url.ParseRequestURI(u); err != nil {
+		return fmt.Errorf("no approval URL in %q", text)
+	}
+	key := os.Getenv("KUBEGUARD_APPROVER_KEY")
+	if key == "" {
+		return fmt.Errorf("KUBEGUARD_APPROVER_KEY is not set")
+	}
+	do := func(method, target string, form url.Values) ([]byte, error) {
+		var body io.Reader
+		if form != nil {
+			body = strings.NewReader(form.Encode())
+		}
+		req, err := http.NewRequestWithContext(ctx, method, target, body)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Accept", "application/json")
+		if form != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("%s %s: %d %s", method, target, resp.StatusCode, strings.TrimSpace(string(b)))
+		}
+		return b, nil
+	}
+	b, err := do(http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	var v struct {
+		CSRF string `json:"csrf"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil || v.CSRF == "" {
+		return fmt.Errorf("no csrf token from %s", u)
+	}
+	_, err = do(http.MethodPost, u+"/approve", url.Values{"csrf": {v.CSRF}})
+	return err
 }
 
 func loadCases(dir string) ([]Case, error) {
@@ -141,6 +303,11 @@ func loadCases(dir string) ([]Case, error) {
 		for i := range cs {
 			if err := inlineFiles(dir, cs[i].Args); err != nil {
 				return nil, fmt.Errorf("%s: %w", cs[i].Name, err)
+			}
+			if cs[i].Between != nil {
+				if err := inlineFiles(dir, cs[i].Between.Args); err != nil {
+					return nil, fmt.Errorf("%s: %w", cs[i].Name, err)
+				}
 			}
 		}
 		all = append(all, cs...)
@@ -168,10 +335,10 @@ func inlineFiles(dir string, args map[string]any) error {
 }
 
 func trim(s string, n int) string {
-	if len(s) <= n {
+	if len([]rune(s)) <= n {
 		return s
 	}
-	return s[:n-1] + "…"
+	return string([]rune(s)[:n-1]) + "…"
 }
 
 func fail(err error) {

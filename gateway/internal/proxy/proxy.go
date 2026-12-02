@@ -17,9 +17,11 @@ import (
 	"log/slog"
 	"os/exec"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/time/rate"
 
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/agents"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/approval"
@@ -47,6 +49,9 @@ type Config struct {
 	Roles     map[string][]string // role -> tool names that role may see and call
 	Approvals *approval.Manager
 	Inspector Inspector
+	// RatePerSecond and Burst bound tools/call per agent (token bucket). Zero means 10/s, burst 30.
+	RatePerSecond float64
+	Burst         int
 }
 
 type Gateway struct {
@@ -58,6 +63,11 @@ type Gateway struct {
 	approvals *approval.Manager
 	inspector Inspector
 	log       *slog.Logger
+
+	rate     rate.Limit
+	burst    int
+	limitsMu sync.Mutex
+	limits   map[string]*rate.Limiter // per agent, shared by all of that agent's sessions
 }
 
 // New starts the upstream MCP server as a stdio child process and mirrors its tools,
@@ -81,6 +91,15 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 		approvals: cfg.Approvals,
 		inspector: cfg.Inspector,
 		log:       log,
+		rate:      rate.Limit(cfg.RatePerSecond),
+		burst:     cfg.Burst,
+		limits:    map[string]*rate.Limiter{},
+	}
+	if g.rate <= 0 {
+		g.rate = 10
+	}
+	if g.burst <= 0 {
+		g.burst = 30
 	}
 
 	tools, err := session.ListTools(ctx, &mcp.ListToolsParams{})
@@ -104,7 +123,7 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 			s.AddTool(t, g.handle(name))
 			exposed = append(exposed, name)
 		}
-		s.AddReceivingMiddleware(g.refuseUnlisted(exposed, missing))
+		s.AddReceivingMiddleware(g.rateLimit, g.refuseUnlisted(exposed, missing))
 		g.servers[role] = s
 		log.Info("role tools", "role", role, "exposed", len(exposed), "not_offered_by_upstream", missing)
 	}
@@ -114,6 +133,40 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 
 // ServerFor returns the MCP server for a role, or nil for an unknown role.
 func (g *Gateway) ServerFor(role string) *mcp.Server { return g.servers[role] }
+
+// rateLimit refuses tools/call beyond the agent's token bucket, before any other work.
+func (g *Gateway) rateLimit(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method != "tools/call" {
+			return next(ctx, method, req)
+		}
+		call, _ := req.(*mcp.CallToolRequest)
+		var agent, tool string
+		if call != nil {
+			if call.Extra != nil {
+				agent, _ = agents.Identity(call.Extra.TokenInfo)
+			}
+			if call.Params != nil {
+				tool = call.Params.Name
+			}
+		}
+		g.limitsMu.Lock()
+		lim, ok := g.limits[agent]
+		if !ok {
+			lim = rate.NewLimiter(g.rate, g.burst)
+			g.limits[agent] = lim
+		}
+		g.limitsMu.Unlock()
+		if lim.Allow() {
+			return next(ctx, method, req)
+		}
+		g.record(audit.Entry{
+			Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: agent, Tool: tool,
+			PolicyVersion: g.policy.Version, Decision: string(policy.Deny), Rule: "rate-limit", Outcome: "denied",
+		})
+		return Denied(fmt.Sprintf("rate limited (%.0f calls/s, burst %d per agent); slow down and retry", float64(g.rate), g.burst)), nil
+	}
+}
 
 // refuseUnlisted catches tools/call for tools this role's server doesn't hold. Without it the SDK
 // answers "unknown tool" before any gateway code runs, and the refusal is never audited.

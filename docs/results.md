@@ -7,6 +7,9 @@
 | 2026-12-01 | 16 | 11 | Weeks 2-3 wired in: agent keys, roles, normalize, policy, audit. Upstream still `read_only = true`, so the 5 failures are write tools it doesn't offer. Secret denials now come from `deny-secret-access`. Audit chain verified. |
 | 2026-12-01 | 16 | 16 | Same gateway, upstream `read_only = false` (scratch config, throwaway k3d cluster, not committed). Exec and scale-to-zero held for approval and not forwarded; 17 audit lines, chain verified. |
 
+| 2026-12-02 | 30 | 30 | Week 4 complete, k3d v1.35.5, kubernetes-mcp-server v0.1.3 with `read_only = false`, agent-sa kubeconfig. Approvals (approve -> retry -> allow, reuse -> deny, target changed -> deny), dry runs (RBAC and not-found refusals), rate limit (100 concurrent calls). "allow" now requires the call to succeed upstream; 0 upstream errors in the passing run. Audit chain verified (420 lines). `go test ./... -race` green in a Linux golang:1.27 container. |
+
 ## Gateway-off test
 | Date | Privileged pod rejected by cluster | Secret read blocked by RBAC |
 | --- | --- | --- |
+| 2026-12-02 | Yes: Pod Security `restricted`, as agent-sa by impersonation and with its real token. Privileged Deployment also rejected by the `agent-guardrails` admission policy. | Yes, in sandbox, staging and prod-demo (get and list) |

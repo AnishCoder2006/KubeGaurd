@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: kg-replay, namespace: prod-demo }
+data: { note: "agent-sa has no configmap write in prod-demo" }

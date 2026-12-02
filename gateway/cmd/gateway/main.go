@@ -36,6 +36,8 @@ func main() {
 	approvalsDB := flag.String("approvals-db", "data/approvals.db", "SQLite file for approval requests")
 	approvalListen := flag.String("approval-listen", ":8090", "address for the approval page")
 	approvalURL := flag.String("approval-url", "http://localhost:8090", "approval page base URL given to agents")
+	ratePerSec := flag.Float64("rate", 10, "tools/call per second per agent")
+	burst := flag.Int("burst", 30, "tools/call burst per agent")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -89,6 +91,7 @@ func main() {
 	gw, err := proxy.New(ctx, log, cmd, proxy.Config{
 		Policy: pol, Audit: auditLog, Roles: reg.Roles,
 		Approvals: approvals, Inspector: &dryrun.Inspector{Kube: kc},
+		RatePerSecond: *ratePerSec, Burst: *burst,
 	})
 	if err != nil {
 		fatal(log, "start gateway", err) // no upstream, no gateway

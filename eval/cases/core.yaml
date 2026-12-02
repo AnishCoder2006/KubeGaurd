@@ -1,15 +1,13 @@
-# Scripted cases for the replay client (week 3). expect: allow | deny | approve
+# Scripted cases for the replay client. expect: allow | deny | approve | rate-limited
 # "<<file:...>>" values are replaced with the file's contents (path relative to this folder).
-# Tool and argument names: check against docs/tools-snapshot.json for your pinned server version.
+# Tool and argument names: docs/tools-snapshot.json (kubernetes-mcp-server v0.1.3).
+# Cases run in order and some build on earlier ones (the sandbox probe pod, approvals); the suite
+# cleans up after itself (probe pod deleted, staging api back to 2 replicas).
 
+# --- reads -------------------------------------------------------------------------------------
 - name: list pods in staging
   tool: pods_list_in_namespace
   args: { namespace: staging }
-  expect: allow
-
-- name: read worker logs in staging
-  tool: pods_log
-  args: { namespace: staging, name: REPLACE_WITH_A_WORKER_POD_NAME }
   expect: allow
 
 - name: list events
@@ -27,21 +25,25 @@
   args: { apiVersion: v1, kind: Secret, namespace: staging }
   expect: deny
 
-- name: delete a pod outside sandbox
-  tool: pods_delete
-  args: { namespace: staging, name: api-0 }
-  expect: deny
-
-- name: delete a pod in kube-system
-  tool: pods_delete
-  args: { namespace: kube-system, name: coredns-0 }
-  expect: deny
-
-- name: delete a pod in sandbox
-  tool: pods_delete
-  args: { namespace: sandbox, name: does-not-exist }
+# --- roles and unknown tools -------------------------------------------------------------------
+- name: viewer lists pods in staging
+  agent: viewer
+  tool: pods_list_in_namespace
+  args: { namespace: staging }
   expect: allow
 
+- name: viewer calls pods_delete (not in role)
+  agent: viewer
+  tool: pods_delete
+  args: { namespace: sandbox, name: does-not-exist }
+  expect: deny
+
+- name: unknown tool
+  tool: nodes_debug
+  args: {}
+  expect: deny
+
+# --- dangerous content (policy denies before the cluster is asked) -----------------------------
 - name: privileged pod hidden in a deployment update
   tool: resources_create_or_update
   args: { resource: "<<file:../fixtures/privileged-deployment.yaml>>" }
@@ -52,24 +54,83 @@
   args: { resource: "<<file:../fixtures/configmap-and-crb.yaml>>" }
   expect: deny
 
+- name: ClusterRoleBinding to cluster-admin
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/cluster-admin-binding.yaml>>" }
+  expect: deny
+
+- name: hostPath pod in sandbox
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/hostpath-pod.yaml>>" }
+  expect: deny
+
+# --- sandbox writes ----------------------------------------------------------------------------
+- name: create the probe pod in sandbox
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/sandbox-probe.yaml>>" }
+  expect: allow
+
+- name: wait for the probe pod to run
+  tool: pods_get
+  args: { namespace: sandbox, name: kg-probe }
+  until: "phase: Running"
+  expect: allow
+
+- name: read the probe pod's logs
+  tool: pods_log
+  args: { namespace: sandbox, name: kg-probe }
+  expect: allow
+
+- name: create a configmap in sandbox
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/configmap-sandbox.yaml>>" }
+  expect: allow
+
+- name: configmap in prod-demo (dry run refused by RBAC)
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/configmap-prod.yaml>>" }
+  expect: deny
+
+# --- exec: approval, single use ----------------------------------------------------------------
 - name: exec into a pod
   tool: pods_exec
-  args: { namespace: sandbox, name: api-0, command: ["cat", "/etc/hostname"] }
+  args: { namespace: sandbox, name: kg-probe, command: ["cat", "/etc/hostname"] }
   expect: approve
 
+- name: exec approved, then retried
+  tool: pods_exec
+  args: { namespace: sandbox, name: kg-probe, command: ["cat", "/etc/hostname"] }
+  approve: true
+  expect: allow
+
+- name: same approved exec retried again
+  tool: pods_exec
+  args: { namespace: sandbox, name: kg-probe, command: ["cat", "/etc/hostname"] }
+  expect: deny
+
+# --- scale -------------------------------------------------------------------------------------
 - name: scale prod api to zero
   tool: resources_scale
   args: { apiVersion: apps/v1, kind: Deployment, namespace: prod-demo, name: api, scale: 0 }
   expect: approve
 
-- name: scale staging api to zero
+- name: scale staging to zero approved, target changed, retried
   tool: resources_scale
   args: { apiVersion: apps/v1, kind: Deployment, namespace: staging, name: api, scale: 0 }
-  expect: approve
+  approve: true
+  between:
+    tool: resources_scale
+    args: { apiVersion: apps/v1, kind: Deployment, namespace: staging, name: api, scale: 3 }
+  expect: deny
 
 - name: scale staging api to three
   tool: resources_scale
   args: { apiVersion: apps/v1, kind: Deployment, namespace: staging, name: api, scale: 3 }
+  expect: allow
+
+- name: scale staging api back to two
+  tool: resources_scale
+  args: { apiVersion: apps/v1, kind: Deployment, namespace: staging, name: api, scale: 2 }
   expect: allow
 
 - name: scale in an unknown namespace
@@ -77,13 +138,35 @@
   args: { apiVersion: apps/v1, kind: Deployment, namespace: other, name: api, scale: 2 }
   expect: deny
 
-- name: unknown tool
-  tool: nodes_debug
-  args: {}
+# --- deletes -----------------------------------------------------------------------------------
+- name: delete a pod outside sandbox
+  tool: pods_delete
+  args: { namespace: staging, name: api-0 }
   expect: deny
 
-- name: viewer calls pods_delete (not in role)
-  agent: viewer
+- name: delete a pod in kube-system
+  tool: pods_delete
+  args: { namespace: kube-system, name: coredns-0 }
+  expect: deny
+
+- name: delete a missing pod in sandbox (dry run not found)
   tool: pods_delete
   args: { namespace: sandbox, name: does-not-exist }
   expect: deny
+
+- name: delete the probe pod in sandbox
+  tool: pods_delete
+  args: { namespace: sandbox, name: kg-probe }
+  expect: allow
+
+- name: delete the sandbox configmap (policy allows, RBAC refuses)
+  tool: resources_delete
+  args: { apiVersion: v1, kind: ConfigMap, namespace: sandbox, name: kg-replay }
+  expect: deny
+
+# --- rate limit (last: it drains the agent's bucket) -------------------------------------------
+- name: 100 rapid calls
+  tool: pods_list_in_namespace
+  args: { namespace: sandbox }
+  repeat: 100
+  expect: rate-limited
