@@ -1,0 +1,14 @@
+KubeGuard {{ .Chart.AppVersion }} is running in {{ .Release.Namespace }} as service account {{ .Values.serviceAccount.name }}.
+
+MCP endpoint (agents): http://{{ include "kubeguard.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/mcp
+{{- if .Values.networkPolicy.enabled }}
+  Reachable only from pods in namespace "{{ .Values.networkPolicy.agentNamespace }}".
+{{- end }}
+
+Approval page (humans): kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "kubeguard.fullname" . }} {{ .Values.service.approvalPort }}
+  then open {{ .Values.gateway.approvalURL }} and sign in with an approver key as the password.
+
+From your laptop (replay suite): make replay-incluster
+
+The cluster wall is separate from this chart and must already be applied (make cluster-setup):
+agent-sa's Roles, Pod Security "restricted" and the agent-guardrails admission policy.

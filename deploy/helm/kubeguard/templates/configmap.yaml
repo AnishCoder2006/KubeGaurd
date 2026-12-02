@@ -1,0 +1,39 @@
+{{- $base := include "kubeguard.file" (list . .Values.policies.base "files/base.yaml") -}}
+{{- $tools := include "kubeguard.file" (list . .Values.policies.tools "files/tools.yaml") -}}
+{{- $pins := include "kubeguard.file" (list . .Values.policies.toolPins "files/tool-pins.json") -}}
+{{- $mcp := include "kubeguard.file" (list . .Values.mcpServerConfig "files/mcp-server.toml") -}}
+{{- if not (and $base $tools $pins $mcp) }}
+{{- fail "policies missing: run make chart-sync (or set policies.* / mcpServerConfig)" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kubeguard.fullname" . }}
+  labels: {{- include "kubeguard.labels" . | nindent 4 }}
+data:
+  base.yaml: |
+{{ $base | indent 4 }}
+  tools.yaml: |
+{{ $tools | indent 4 }}
+  tool-pins.json: |
+{{ $pins | indent 4 }}
+  mcp-server.toml: |
+{{ $mcp | indent 4 }}
+  # Acts as the pod's own service account (agent-sa). The kubelet rotates the projected token in
+  # place; both kubernetes-mcp-server (client-go) and the gateway re-read tokenFile.
+  agent.kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+    - name: in-cluster
+      cluster:
+        server: https://kubernetes.default.svc
+        certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    users:
+    - name: agent-sa
+      user:
+        tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    contexts:
+    - name: agent-sa
+      context: { cluster: in-cluster, user: agent-sa, namespace: {{ .Values.gateway.defaultNamespace }} }
+    current-context: agent-sa

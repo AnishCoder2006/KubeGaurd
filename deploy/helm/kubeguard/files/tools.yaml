@@ -1,0 +1,8 @@
+# Tools whose output anyone could have written (week 5). Reading one taints the MCP session:
+# from then on every write, delete or exec in that session needs a human (policy rule
+# approve-tainted-writes). Deliberately coarse: matching the untrusted text inside later
+# arguments fails as soon as the AI rewords it.
+untrusted:
+  - pods_log      # application logs
+  - events_list   # event messages come from controllers and from the workload itself
+  - nodes_log     # kubelet / journal logs (not granted to any role today)
