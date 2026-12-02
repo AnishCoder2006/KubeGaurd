@@ -203,12 +203,16 @@ run.
 - Laptop setup only: the agent-sa token lasts 1 hour and the MCP server reads it once at startup;
   rerun `make agent-kubeconfig` and restart the gateway when it expires. In-cluster, the token
   rotates on its own (see above).
+- GitHub Actions are referenced by version tags, not commit SHAs, so a moved or deleted tag changes
+  or breaks CI and the release. The first v0.1.0 run failed at job setup because
+  `sigstore/cosign-installer` has no `v4` tag (pinned to `v4.1.4`); actionlint doesn't catch a tag
+  that doesn't exist. The failed run published nothing, so v0.1.0 was re-tagged on the fixed commit.
+  Possible fix: pin every action by SHA and let Dependabot update them.
 - The in-cluster gateway is a single replica: no high availability. A restart drops MCP sessions
   (and their taint, which only makes the next session start clean, as with a new session today).
 - NetworkPolicy egress allows the API server ports to any address unless
   `networkPolicy.egress.apiServerCIDRs` is set, and needs a CNI that enforces NetworkPolicy
   (k3s and kind's kindnet do; some CNIs silently ignore it).
-- `release.yml` has not run yet: it runs on the first `v*` tag.
 - Tool definitions are re-checked on every call, but agents still see the definitions mirrored at
   startup in tools/list. A newly added upstream tool, even once approved, needs a gateway restart
   before agents can call it.
