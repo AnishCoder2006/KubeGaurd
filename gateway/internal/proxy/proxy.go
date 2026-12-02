@@ -104,7 +104,7 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 
 	tools, err := session.ListTools(ctx, &mcp.ListToolsParams{})
 	if err != nil {
-		session.Close()
+		_ = session.Close() // the ListTools error is the one to report
 		return nil, fmt.Errorf("list upstream tools: %w", err)
 	}
 	upstreamTools := map[string]*mcp.Tool{}

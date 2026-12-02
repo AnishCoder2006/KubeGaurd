@@ -28,7 +28,7 @@ func fakeAPI(t *testing.T) (*Inspector, *[]string) {
 	var writes []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok" {
-			http.Error(w, "no auth", 401)
+			http.Error(w, "no auth", http.StatusUnauthorized)
 			return
 		}
 		if r.Method != http.MethodGet {
@@ -42,25 +42,25 @@ func fakeAPI(t *testing.T) (*Inspector, *[]string) {
 		}
 		status := func(code int, msg string) {
 			w.WriteHeader(code)
-			json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "message": msg, "code": code})
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "message": msg, "code": code})
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1":
-			w.Write([]byte(`{"resources":[{"name":"pods","kind":"Pod","namespaced":true},{"name":"pods/exec","kind":"PodExecOptions","namespaced":true}]}`))
+			_, _ = w.Write([]byte(`{"resources":[{"name":"pods","kind":"Pod","namespaced":true},{"name":"pods/exec","kind":"PodExecOptions","namespaced":true}]}`))
 		case "GET /apis/apps/v1":
-			w.Write([]byte(`{"resources":[{"name":"deployments","kind":"Deployment","namespaced":true},{"name":"deployments/scale","kind":"Scale","namespaced":true}]}`))
+			_, _ = w.Write([]byte(`{"resources":[{"name":"deployments","kind":"Deployment","namespaced":true},{"name":"deployments/scale","kind":"Scale","namespaced":true}]}`))
 		case "GET /apis/apps/v1/namespaces/prod-demo/deployments/api":
-			w.Write([]byte(deployment))
+			_, _ = w.Write([]byte(deployment))
 		case "PATCH /apis/apps/v1/namespaces/prod-demo/deployments/api/scale":
-			w.Write([]byte(`{"kind":"Scale","spec":{"replicas":0}}`))
+			_, _ = w.Write([]byte(`{"kind":"Scale","spec":{"replicas":0}}`))
 		case "GET /api/v1/namespaces/sandbox/pods/web":
-			w.Write([]byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"sandbox","resourceVersion":"77","uid":"x"},"spec":{"containers":[{"name":"c","image":"busybox"}]},"status":{"phase":"Running"}}`))
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"sandbox","resourceVersion":"77","uid":"x"},"spec":{"containers":[{"name":"c","image":"busybox"}]},"status":{"phase":"Running"}}`))
 		case "DELETE /api/v1/namespaces/sandbox/pods/web":
-			w.Write([]byte(`{}`))
+			_, _ = w.Write([]byte(`{}`))
 		case "PATCH /api/v1/namespaces/sandbox/pods/bad":
 			status(422, `pods "bad" is forbidden: violates PodSecurity "restricted:latest": privileged`)
 		case "PATCH /api/v1/namespaces/sandbox/pods/new":
-			w.Write([]byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"new","namespace":"sandbox","uid":"y","resourceVersion":"1","managedFields":[{}]},"spec":{"containers":[{"name":"c","image":"busybox","imagePullPolicy":"IfNotPresent"}]},"status":{"phase":"Pending"}}`))
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"new","namespace":"sandbox","uid":"y","resourceVersion":"1","managedFields":[{}]},"spec":{"containers":[{"name":"c","image":"busybox","imagePullPolicy":"IfNotPresent"}]},"status":{"phase":"Pending"}}`))
 		default:
 			status(404, r.URL.Path+" not found")
 		}
@@ -158,7 +158,9 @@ func TestExecNeedsThePod(t *testing.T) {
 
 func TestStrip(t *testing.T) {
 	obj := map[string]any{}
-	json.Unmarshal([]byte(deployment), &obj)
+	if err := json.Unmarshal([]byte(deployment), &obj); err != nil {
+		t.Fatal(err)
+	}
 	got := Strip(obj)
 	meta := got["metadata"].(map[string]any)
 	for _, k := range []string{"managedFields", "resourceVersion", "uid", "generation", "creationTimestamp"} {

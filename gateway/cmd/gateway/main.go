@@ -60,7 +60,7 @@ func main() {
 	if err != nil {
 		fatal(log, "open audit log", err)
 	}
-	defer auditLog.Close()
+	defer closeLogged(log, "audit log", auditLog)
 
 	// --config verified for v0.1.3. Re-check with --help and refresh docs/tools-snapshot.json when bumping.
 	cmd := exec.Command("npx", "-y", "kubernetes-mcp-server@"+*upstreamVer, "--config", *upstreamConfig)
@@ -82,7 +82,7 @@ func main() {
 	if err != nil {
 		fatal(log, "open approvals db", err)
 	}
-	defer store.Close()
+	defer closeLogged(log, "approvals db", store)
 	approvals := &approval.Manager{Store: store, BaseURL: *approvalURL}
 	if len(reg.Approvers) == 0 {
 		log.Warn("no approver has a key: calls that need approval can never be approved")
@@ -96,7 +96,7 @@ func main() {
 	if err != nil {
 		fatal(log, "start gateway", err) // no upstream, no gateway
 	}
-	defer gw.Close()
+	defer closeLogged(log, "upstream", gw)
 
 	// Each new MCP session gets the server for its agent's role, so an agent only ever
 	// sees the tools its role allows. The session is bound to the agent (TokenInfo.UserID).
@@ -108,7 +108,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", requireKey(mcpHandler))
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 
 	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	approvalSrv := &http.Server{
@@ -118,8 +118,12 @@ func main() {
 	}
 	go func() {
 		<-ctx.Done()
-		srv.Shutdown(context.Background())
-		approvalSrv.Shutdown(context.Background())
+		if err := srv.Shutdown(context.Background()); err != nil {
+			log.Error("shutdown gateway", "err", err)
+		}
+		if err := approvalSrv.Shutdown(context.Background()); err != nil {
+			log.Error("shutdown approval page", "err", err)
+		}
 	}()
 	go func() {
 		log.Info("approval page listening", "addr", *approvalListen)
@@ -131,6 +135,12 @@ func main() {
 	log.Info("gateway listening", "addr", *listen, "agents", len(reg.Agents), "policy_version", pol.Version)
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Error("server", "err", err)
+	}
+}
+
+func closeLogged(log *slog.Logger, what string, c interface{ Close() error }) {
+	if err := c.Close(); err != nil {
+		log.Error("close "+what, "err", err)
 	}
 }
 

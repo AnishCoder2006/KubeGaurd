@@ -89,7 +89,7 @@ func OpenStore(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1) // one writer; every state change is a single UPDATE
 	if _, err := db.Exec(schema); err != nil {
-		db.Close()
+		_ = db.Close() // the schema error is the one to report
 		return nil, fmt.Errorf("approval db: %w", err)
 	}
 	return &Store{db: db}, nil
@@ -183,7 +183,7 @@ func (s *Store) ListPending(ctx context.Context, now time.Time) ([]*Request, err
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }() // read-only; rows.Err() below reports read errors
 	var out []*Request
 	for rows.Next() {
 		r, err := scan(rows)
