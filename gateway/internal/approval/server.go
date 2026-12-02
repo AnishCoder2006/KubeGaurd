@@ -26,6 +26,7 @@ type Server struct {
 	log      *slog.Logger
 	secret   []byte // CSRF HMAC key, new on every start
 	pins     *pin.Store
+	info     Info
 }
 
 func NewServer(m *Manager, approver func(string) (string, bool), auditLog *audit.Log, log *slog.Logger) *Server {
@@ -47,6 +48,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /approvals/{id}/deny", s.decide(false))
 	mux.HandleFunc("GET /tools", s.listTools)
 	mux.HandleFunc("POST /tools/{name}/approve", s.approveTool)
+	s.registerAPI(mux)
 	return securityHeaders(s.requireApprover(mux))
 }
 

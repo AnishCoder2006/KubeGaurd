@@ -10,6 +10,8 @@ export KUBEGUARD_AGENT_KEY KUBEGUARD_VIEWER_KEY KUBEGUARD_APPROVER_KEY
 # Week 6: in-cluster gateway.
 IMAGE ?= kubeguard-gateway:dev
 IMAGE_LOAD ?= k3d image import $(IMAGE) -c $(CLUSTER)    # CI (kind): kind load docker-image $(IMAGE) --name kubeguard
+CONSOLE_IMAGE ?= kubeguard-console:dev
+CONSOLE_IMAGE_LOAD ?= k3d image import $(CONSOLE_IMAGE) -c $(CLUSTER)
 CHART = deploy/helm/kubeguard
 HELM_NS = agent-gateway
 LGTM_VERSION ?= latest
@@ -24,7 +26,8 @@ EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 
 .PHONY: cluster cluster-create cluster-setup cluster-config demo-ready cluster-down restricted agent-kubeconfig build run test test-race-docker lint replay audit-verify gateway-off pins rugpull-demo \
 	chart-sync chart-lint image image-load helm-install helm-uninstall replay-incluster audit-incluster netpol-test observe observe-down bench \
-	monitoring monitoring-down helm-install-monitored grafana monitoring-check alerts-test
+	monitoring monitoring-down helm-install-monitored grafana monitoring-check alerts-test \
+	console-image console-image-load up console console-e2e
 
 # Laptop: create a k3d cluster, then the same setup CI runs on kind.
 cluster: cluster-create cluster-setup agent-kubeconfig
@@ -95,14 +98,16 @@ chart-sync:
 	cp policies/base.yaml policies/tools.yaml policies/tool-pins.json deploy/mcp-server.toml $(CHART)/files/
 	mkdir -p $(CHART)/files/dashboards && cp deploy/observability/dashboards/kubeguard.json $(CHART)/files/dashboards/
 
-# Lints the chart, then renders it with the monitoring integration on (helm lint can't fake the
-# Prometheus Operator CRDs; helm template can, with --api-versions).
+# Lints the chart (also with the console on), then renders it with the monitoring integration and
+# the console (helm lint can't fake the Prometheus Operator CRDs; helm template can, with
+# --api-versions).
 chart-lint: chart-sync
 	helm lint $(CHART) --set-file agents=policies/agents.yaml
+	helm lint $(CHART) --set-file agents=policies/agents.yaml --set console.enabled=true
 	helm template kubeguard $(CHART) -n $(HELM_NS) --set-file agents=policies/agents.yaml \
-	  -f deploy/helm/values-monitoring.yaml \
+	  -f deploy/helm/values-monitoring.yaml --set console.enabled=true \
 	  --api-versions monitoring.coreos.com/v1/ServiceMonitor --api-versions monitoring.coreos.com/v1/PrometheusRule >/dev/null
-	@echo "chart renders with the monitoring integration"
+	@echo "chart renders with the monitoring integration and the console"
 
 image:
 	docker build -t $(IMAGE) gateway
@@ -118,7 +123,7 @@ helm-install: chart-sync image-load
 	helm upgrade --install kubeguard $(CHART) -n $(HELM_NS) --wait --timeout 5m \
 	  --set image.repository=$(firstword $(subst :, ,$(IMAGE))) --set image.tag=$(lastword $(subst :, ,$(IMAGE))) \
 	  --set image.pullPolicy=Never --set-file agents=policies/agents.yaml \
-	  --set-string "podAnnotations.kubeguard\.io/image-id=$$(docker image inspect -f '{{.Id}}' $(IMAGE) | cut -c8-23)" \
+	  --set-string "podAnnotations.kubeguard/image-id=$$(docker image inspect -f '{{.Id}}' $(IMAGE) | cut -c8-23)" \
 	  $(HELM_ARGS)
 
 helm-uninstall:
@@ -155,6 +160,32 @@ monitoring-down:
 # The gateway chart with the monitoring integration on (needs make monitoring first).
 helm-install-monitored:
 	$(MAKE) helm-install HELM_ARGS="-f deploy/helm/values-monitoring.yaml $(HELM_ARGS)"
+
+# --- the approver console (Next.js, console/) ------------------------------------------------------
+console-image:
+	docker build -t $(CONSOLE_IMAGE) console
+
+console-image-load: console-image
+	$(CONSOLE_IMAGE_LOAD)
+
+# Everything on a cluster that has the guardrails (make cluster): the monitoring stack, then the
+# gateway with monitoring and the console, from locally built images. The console's image ID goes in
+# a pod annotation so a rebuilt image rolls it, like the gateway's.
+CONSOLE_ARGS = -f deploy/helm/values-monitoring.yaml --set console.enabled=true \
+	--set console.image.repository=$(firstword $(subst :, ,$(CONSOLE_IMAGE))) \
+	--set console.image.tag=$(lastword $(subst :, ,$(CONSOLE_IMAGE))) \
+	--set console.image.pullPolicy=Never --set console.grafanaUrl=http://localhost:3000
+up: monitoring console-image-load
+	$(MAKE) helm-install HELM_ARGS="$(CONSOLE_ARGS) --set-string console.podAnnotations.kubeguard/image-id=$$(docker image inspect -f '{{.Id}}' $(CONSOLE_IMAGE) | cut -c8-23) $(HELM_ARGS)"
+
+# The console on http://localhost:3001 (sign in with your approver key).
+console:
+	kubectl -n $(HELM_NS) port-forward svc/kubeguard-console 3001:3000
+
+# Playwright end to end against the in-cluster console and gateway (port-forwards, an agent and a
+# human approval through the UI).
+console-e2e:
+	bash ./eval/console-e2e.sh
 
 # Grafana on http://localhost:3000; the admin password is generated at install.
 grafana:

@@ -28,3 +28,16 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- $root := index . 0 -}}{{- $override := index . 1 -}}{{- $path := index . 2 -}}
 {{- if $override -}}{{ $override }}{{- else -}}{{ $root.Files.Get $path }}{{- end -}}
 {{- end -}}
+
+{{- define "kubeguard.consoleSelectorLabels" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: console
+{{- end -}}
+
+{{- define "kubeguard.consoleLabels" -}}
+{{ include "kubeguard.consoleSelectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+{{- end -}}

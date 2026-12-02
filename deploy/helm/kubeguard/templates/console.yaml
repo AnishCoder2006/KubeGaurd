@@ -1,0 +1,113 @@
+{{- if .Values.console.enabled }}
+{{- $name := printf "%s-console" (include "kubeguard.fullname" .) }}
+{{- /* The session secret is generated once and kept across upgrades (lookup), unless given. */}}
+{{- $secret := .Values.console.sessionSecret }}
+{{- if not $secret }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+{{- $secret = ternary (index ($existing.data | default dict) "session-secret" | default "" | b64dec) "" (not (empty $existing)) }}
+{{- end }}
+{{- if not $secret }}{{ $secret = randAlphaNum 48 }}{{ end }}
+# The console signs approvers in with their approver key and keeps it, encrypted with this secret,
+# in an httpOnly cookie. Changing the secret signs everyone out.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels: {{- include "kubeguard.consoleLabels" . | nindent 4 }}
+type: Opaque
+data:
+  session-secret: {{ $secret | b64enc | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "kubeguard.consoleLabels" . | nindent 4 }}
+spec:
+  replicas: 1 # stateless: sessions are in the encrypted cookie; more replicas work behind the Service
+  selector:
+    matchLabels: {{- include "kubeguard.consoleSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "kubeguard.consoleSelectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/session: {{ $secret | sha256sum | trunc 16 }}
+        {{- with .Values.console.podAnnotations }}{{ toYaml . | nindent 8 }}{{ end }}
+    spec:
+      # The console needs no Kubernetes API access at all.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: console
+          image: "{{ .Values.console.image.repository }}:{{ .Values.console.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.console.image.pullPolicy }}
+          env:
+            - { name: GATEWAY_URL, value: {{ printf "http://%s.%s.svc:%v" (include "kubeguard.fullname" .) .Release.Namespace .Values.service.approvalPort | quote }} }
+            - { name: GRAFANA_URL, value: {{ .Values.console.grafanaUrl | quote }} }
+            - { name: COOKIE_SECURE, value: {{ .Values.console.cookieSecure | quote }} }
+            - name: SESSION_SECRET
+              valueFrom: { secretKeyRef: { name: {{ $name }}, key: session-secret } }
+          ports:
+            - { name: http, containerPort: 3000, protocol: TCP }
+          readinessProbe:
+            httpGet: { path: /api/healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /api/healthz, port: http }
+            periodSeconds: 20
+          resources: {{- toYaml .Values.console.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - { name: cache, mountPath: /app/.next/cache }
+      volumes:
+        - name: cache
+          emptyDir: { sizeLimit: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "kubeguard.consoleLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "kubeguard.consoleSelectorLabels" . | nindent 4 }}
+  ports:
+    - { name: http, port: {{ .Values.console.service.port }}, targetPort: http, protocol: TCP }
+{{- if .Values.networkPolicy.enabled }}
+---
+# The console talks to one thing: the gateway's approval/API port. Nothing in the cluster reaches
+# the console unless listed in console.ingressFrom (people use port-forward or an Ingress).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "kubeguard.consoleLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "kubeguard.consoleSelectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- with .Values.console.ingressFrom }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - { port: http, protocol: TCP }
+    {{- else }}
+    []
+    {{- end }}
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        - podSelector:
+            matchLabels: {{- include "kubeguard.selectorLabels" . | nindent 14 }}
+      ports:
+        - { port: 8090, protocol: TCP }
+{{- end }}
+{{- end }}

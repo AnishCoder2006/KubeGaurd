@@ -9,10 +9,10 @@ in output, and writes every decision to a hash-chained audit log. Underneath, th
 RBAC, Pod Security and an admission policy stay on as the last wall, so even with the gateway off
 the agent can't run a privileged pod or read a Secret.
 
-> Status: v0.1.0, the core MVP (Phase 1 and Phase 2). The AI layer (an ops agent and runbook search
-> over MCP) is Phase 3.
+> Status: v0.3.0, the core MVP (Phase 1 and Phase 2) with in-cluster monitoring and an approver
+> console. The AI layer (an ops agent and runbook search over MCP) is Phase 3.
 
-## Results (v0.1.0)
+## Results
 
 | Check | Result |
 | --- | --- |
@@ -21,7 +21,9 @@ the agent can't run a privileged pod or read a Secret.
 | Same 54 cases against the released chart (`helm install` from GHCR) | 54 / 54 |
 | Gateway off: the cluster alone stops a privileged pod, a privileged Deployment and Secret reads | 6 / 6 |
 | Rug pull: a tool whose definition changes mid-run is blocked on its next call | 3 / 3 |
-| NetworkPolicy: only the agent namespace reaches the gateway; nothing reaches the approval page | 4 / 4 |
+| NetworkPolicy: only the agent namespace reaches the gateway; only the console reaches the approval API; nothing reaches the console | 8 / 8 |
+| Console end to end (Playwright): a held write approved in the browser, retried once, chain verified | 4 / 4 |
+| Monitoring end to end: metrics scraped, 8 alert rules healthy, traces in Tempo, dashboard loaded | 15 / 15 |
 | Added latency per read call, p50 (one client, paced; laptop, k3d) | **+21 ms** |
 
 The attack numbers come from **scripted tool calls** (`eval/cases/core.yaml`), not from an AI
@@ -54,7 +56,8 @@ make audit-incluster     # copy the audit log off its volume and verify the hash
 ```
 
 Approve held calls: `kubectl -n agent-gateway port-forward svc/kubeguard 8090`, open
-http://localhost:8090 and give your approver key as the password (any username).
+http://localhost:8090 and give your approver key as the password (any username), or use the
+console below.
 
 ### Monitoring (Prometheus, Alertmanager, Grafana, Tempo)
 
@@ -74,11 +77,31 @@ memory, and a Tempo table of refused calls you can click into. The alerts (tool 
 write failures, gateway down, denial spike, rate-limited agent, upstream errors, slow calls, slow
 approvals) are unit-tested with promtool: `make alerts-test`.
 
-Verify the image before installing:
+### Console (live view and approvals)
+
+A Next.js app (`console/`) for the people who watch and approve: live decisions as they happen,
+pending approvals with a countdown and the dry-run diff, approve or deny, tool pins and
+quarantine, and an audit-log search with a one-click hash-chain check. Each decision links to its
+trace in Grafana. Light and dark themes; a public landing page at `/` explains the project, the
+console itself starts at `/overview`.
 
 ```bash
-cosign verify ghcr.io/anishcoder2006/kubeguard-gateway:0.1.0 \
-  --certificate-identity https://github.com/AnishCoder2006/KubeGaurd/.github/workflows/release.yml@refs/tags/v0.1.0 \
+make up              # on a cluster from `make cluster`: monitoring stack, gateway, console (images built here)
+make console         # http://localhost:3001: landing page, then sign in with your approver key
+make console-e2e     # Playwright: an agent call is held, approved in the browser, retried once
+```
+
+With the released chart: add `--set console.enabled=true` (the image is
+`ghcr.io/anishcoder2006/kubeguard-console`). The console holds only the approver key, in an
+encrypted session cookie on the server side; it never gets an agent key, so it can't make the
+calls it approves. NetworkPolicy lets only the console's pods reach the gateway's approval API and
+lets nothing in the cluster reach the console (use a port-forward or set `console.ingressFrom`).
+
+Verify an image before installing (same for `kubeguard-console`):
+
+```bash
+cosign verify ghcr.io/anishcoder2006/kubeguard-gateway:0.3.0 \
+  --certificate-identity https://github.com/AnishCoder2006/KubeGaurd/.github/workflows/release.yml@refs/tags/v0.3.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -97,7 +120,11 @@ make pins             # after upgrading kubernetes-mcp-server: re-fingerprint it
 
 make helm-install     # build the image locally, load it into k3d, helm install
 make helm-install-monitored  # same, plugged into make monitoring
+make up               # monitoring + gateway + console, all from local images
 make alerts-test      # promtool unit tests for the alert rules
+
+cd console && npm ci && npm run dev   # console on :3000 against `make run`'s :8090 (GATEWAY_URL);
+                                      # production needs SESSION_SECRET (32+ chars), the chart makes one
 make observe          # no cluster: Grafana+Tempo+Prometheus in one container on http://localhost:3000;
                       # run the gateway with OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 ```
@@ -136,7 +163,7 @@ The full list, with reasons, is under "Known limits" in [docs/decisions.md](docs
 | `gateway/internal/normalize` | Turns tool calls into verb / kind / namespace / risk flags | 2 |
 | `gateway/internal/policy` | CEL rules: allow, deny, approve | 3 |
 | `gateway/internal/audit` | Hash-chained audit log + verify | 3 |
-| `gateway/internal/approval` | Call IDs (RFC 8785), SQLite store, approval page on :8090, single-use retry | 4 |
+| `gateway/internal/approval` | Call IDs (RFC 8785), SQLite store, approval page on :8090, single-use retry; the console's JSON API and live event stream on the same port | 4, 6 |
 | `gateway/internal/dryrun` | Server-side dry runs as agent-sa; YAML diffs, `replicas: X → Y` | 4 |
 | `gateway/internal/kube` | Minimal Kubernetes REST client (token or rotating tokenFile) | 4, 6 |
 | `gateway/internal/pin` | Tool-definition fingerprints (RFC 8785 + SHA-256), quarantine of changed tools | 5 |
@@ -144,11 +171,12 @@ The full list, with reasons, is under "Known limits" in [docs/decisions.md](docs
 | `gateway/internal/telemetry` | Traces (OTLP) and metrics (Prometheus `/metrics` or OTLP) following the OTel MCP conventions | 6 |
 | `gateway/cmd/` | `gateway`, `replay` (scripted cases), `bench`, `rugpull` (malicious test server), `keygen`, `auditverify` | 1-6 |
 | `gateway/Dockerfile` | Distroless image: gateway + checksum-pinned kubernetes-mcp-server binary, amd64/arm64 | 6 |
-| `deploy/helm/kubeguard` | Helm chart: gateway as agent-sa, NetworkPolicy, PVC for audit log and approvals; optional ServiceMonitor, PrometheusRule, Grafana dashboard | 6 |
+| `console/` | Next.js approver console: overview, live activity, approvals, tool pins, audit search; Playwright end-to-end test | 6 |
+| `deploy/helm/kubeguard` | Helm chart: gateway as agent-sa, NetworkPolicy, PVC for audit log and approvals; optional ServiceMonitor, PrometheusRule, Grafana dashboard, console | 6 |
 | `deploy/k8s`, `deploy/admission` | Demo app, agent-sa RBAC, the `agent-guardrails` admission policy | 1, 4 |
 | `deploy/observability` | kube-prometheus-stack and Tempo values (`make monitoring`), the Grafana dashboard | 6 |
 | `policies/` | Base policy, agent keys/roles, reviewed tool pins, untrusted tools | 3, 5 |
-| `eval/` | 54 replay cases and fixtures, rug-pull demo, gateway-off, NetworkPolicy, in-cluster, monitoring and benchmark checks, alert-rule unit tests | 1-6 |
+| `eval/` | 54 replay cases and fixtures, rug-pull demo, gateway-off, NetworkPolicy, in-cluster, monitoring, console and benchmark checks, alert-rule unit tests | 1-6 |
 | `docs/` | Decisions (with known limits), tool map, results | all |
 | `agent/`, `runbook-mcp/`, `runbooks/` | Empty until Phase 3 | later |
 

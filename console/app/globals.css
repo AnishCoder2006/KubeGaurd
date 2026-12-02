@@ -1,0 +1,334 @@
+@import "tailwindcss";
+
+/*
+ * KubeGuard console design tokens: a palette of its own (warm paper and soot neutrals, a deep
+ * teal mark, ink buttons), type Geist + Geist Mono, small radii. Status colours (allowed, ran
+ * after approval, held, refused) were checked with the dataviz palette validator on the panel in
+ * both themes: lightness band, chroma, adjacent CVD and normal-vision separation pass; light-mode
+ * amber is under 3:1, so it always carries a text label. Text colours are 4.5:1 or more.
+ */
+@theme {
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* KubeGuard's own palette: warm paper neutrals, a deep teal mark, steel blue for "ran after
+     approval". Every colour is a light-dark() pair, the dark value its own step from the same hues (status colours re-validated on the dark panel #23221e: lightness
+     band, chroma, CVD and normal-vision separation and 3:1 contrast all pass; every text ink is
+     6:1 or more there). The <html> class (light / dark, from the kg_theme cookie) or, without one,
+     the system setting picks the side. */
+  --color-ground: light-dark(#e7e4dc, #1c1b17); /* page: warm paper / soot */
+  --color-panel: light-dark(#f1eee7, #25231f); /* cards, tables */
+  --color-panel-2: light-dark(#f8f6f1, #2d2b26); /* raised: drawers, inputs, code */
+  --color-sunk: light-dark(#dcd8ce, #161512); /* wells, hover rows */
+  --color-ink: light-dark(#1d1c17, #ece9e1);
+  --color-ink-2: light-dark(#36342c, #d3cfc4);
+  --color-muted: light-dark(#5f5b50, #a39e91);
+  --color-faint: light-dark(#7d7869, #7f7a6e);
+  --color-line: light-dark(rgb(29 28 23 / 0.12), rgb(236 233 225 / 0.1));
+  --color-line-strong: light-dark(rgb(29 28 23 / 0.24), rgb(236 233 225 / 0.2));
+
+  --color-accent: light-dark(#0d6b63, #5cc4b6); /* KubeGuard teal: links, focus, the mark */
+  --color-accent-hover: light-dark(#0a5852, #7ed3c7);
+  --color-accent-soft: light-dark(rgb(13 107 99 / 0.1), rgb(92 196 182 / 0.14));
+
+  --color-inv: light-dark(#1d1c17, #121110); /* sidebar */
+  --color-inv-2: light-dark(#2c2a24, #22211d);
+  --color-inv-ink: light-dark(#e7e4dc, #ece9e1);
+  --color-inv-muted: light-dark(#a09b8e, #9a958a);
+
+  --color-allow: light-dark(#18853a, #3aa65c);
+  --color-run: light-dark(#3a5fb0, #7a9be0);
+  --color-held: light-dark(#c99100, #c8941a);
+  --color-deny: light-dark(#c42d55, #e5537a);
+  --color-taint: light-dark(#b8571f, #d9783a);
+  --color-fail: light-dark(#78756b, #8d8a80);
+  /* Text and label steps of the same hues (4.5:1 or more on the panel in both themes). */
+  --color-allow-ink: light-dark(#136b2f, #79d295);
+  --color-run-ink: light-dark(#2f4d93, #a3b9ff);
+  --color-held-ink: light-dark(#7f5c00, #f2c75c);
+  --color-deny-ink: light-dark(#a2213f, #ff9ab2);
+  --color-taint-ink: light-dark(#8f4214, #f5a877);
+  --color-fail-ink: light-dark(#4a483f, #c2bfb5);
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+
+  --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root {
+  color-scheme: light dark; /* no choice yet: follow the system */
+}
+:root.light {
+  color-scheme: light;
+}
+:root.dark {
+  color-scheme: dark;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background: var(--color-ground);
+  color: var(--color-ink);
+  font-feature-settings: "ss01";
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--color-accent-soft);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Buttons and linked cards answer the pointer (taste-skill motion: step 1px up on hover, sink 1px
+   and scale .985 on press; cards lift 2px), fine pointers only. */
+.press {
+  transition:
+    transform 150ms var(--ease-ui),
+    background-color 150ms var(--ease-ui),
+    border-color 150ms var(--ease-ui),
+    color 150ms var(--ease-ui);
+}
+@media (hover: hover) and (pointer: fine) {
+  .press:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+  .lift {
+    transition:
+      transform 180ms var(--ease-ui),
+      border-color 180ms var(--ease-ui),
+      box-shadow 180ms var(--ease-ui);
+  }
+  .lift:hover {
+    transform: translateY(-2px);
+    border-color: var(--color-line-strong);
+    box-shadow: 0 16px 32px -16px rgb(0 0 0 / 0.28);
+  }
+}
+.press:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+  transition-duration: 90ms;
+}
+
+/* Links draw an underline from the left. */
+.draw {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-size: 0% 1px;
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  transition: background-size 150ms var(--ease-ui);
+}
+.draw:hover {
+  background-size: 100% 1px;
+}
+
+/* A new row in the live feed: a short accent wash. */
+@keyframes arrive {
+  from {
+    background-color: var(--color-accent-soft);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+.arrive {
+  animation: arrive 2.4s var(--ease-ui);
+}
+
+/* A badge that appears (a count going from 0 to 1): a small spring-like pop. */
+@keyframes pop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.pop {
+  animation: pop 260ms var(--ease-ui);
+}
+
+/* Steps of a timeline arrive one after another (delay from data-step, no inline styles needed). */
+@keyframes step-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+.arrive-step {
+  animation: step-in 320ms var(--ease-ui) both;
+}
+.arrive-step[data-step="1"] {
+  animation-delay: 60ms;
+}
+.arrive-step[data-step="2"] {
+  animation-delay: 120ms;
+}
+.arrive-step[data-step="3"] {
+  animation-delay: 180ms;
+}
+.arrive-step[data-step="4"] {
+  animation-delay: 240ms;
+}
+.arrive-step[data-step="5"] {
+  animation-delay: 300ms;
+}
+.arrive-step[data-step="6"] {
+  animation-delay: 360ms;
+}
+.arrive-step[data-step="7"] {
+  animation-delay: 420ms;
+}
+.arrive-step[data-step="8"] {
+  animation-delay: 480ms;
+}
+.arrive-step[data-step="9"] {
+  animation-delay: 540ms;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.pulse-dot {
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The cursor: the normal arrow, restyled in KubeGuard's colours (ink with a teal stripe; all teal over
+   anything clickable). A real system cursor (an SVG image), so it never lags or covers anything.
+   Each theme has its own pair; text fields keep the I-beam. */
+:root {
+  --kg-cursor: url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2224%22%20height=%2224%22%20viewBox=%220%200%2024%2024%22%3E%3Cpath%20d=%22M4%202.5v17.2l4.6-4.3%202.9%206.5%203.1-1.3-2.9-6.4h6.3z%22%20fill=%22%231d1c17%22%20stroke=%22%23f8f6f1%22%20stroke-width=%221.5%22%20stroke-linejoin=%22round%22/%3E%3Cpath%20d=%22M5.9%207.4v8%22%20stroke=%22%235cc4b6%22%20stroke-width=%221.3%22%20stroke-linecap=%22round%22/%3E%3C/svg%3E") 4 3, auto;
+  --kg-cursor-link: url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2224%22%20height=%2224%22%20viewBox=%220%200%2024%2024%22%3E%3Cpath%20d=%22M4%202.5v17.2l4.6-4.3%202.9%206.5%203.1-1.3-2.9-6.4h6.3z%22%20fill=%22%230d6b63%22%20stroke=%22%23f8f6f1%22%20stroke-width=%221.5%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E") 4 3, pointer;
+}
+:root.dark {
+  --kg-cursor: url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2224%22%20height=%2224%22%20viewBox=%220%200%2024%2024%22%3E%3Cpath%20d=%22M4%202.5v17.2l4.6-4.3%202.9%206.5%203.1-1.3-2.9-6.4h6.3z%22%20fill=%22%23ece9e1%22%20stroke=%22%231c1b17%22%20stroke-width=%221.5%22%20stroke-linejoin=%22round%22/%3E%3Cpath%20d=%22M5.9%207.4v8%22%20stroke=%22%230d6b63%22%20stroke-width=%221.3%22%20stroke-linecap=%22round%22/%3E%3C/svg%3E") 4 3, auto;
+  --kg-cursor-link: url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2224%22%20height=%2224%22%20viewBox=%220%200%2024%2024%22%3E%3Cpath%20d=%22M4%202.5v17.2l4.6-4.3%202.9%206.5%203.1-1.3-2.9-6.4h6.3z%22%20fill=%22%235cc4b6%22%20stroke=%22%231c1b17%22%20stroke-width=%221.5%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E") 4 3, pointer;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    --kg-cursor: url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2224%22%20height=%2224%22%20viewBox=%220%200%2024%2024%22%3E%3Cpath%20d=%22M4%202.5v17.2l4.6-4.3%202.9%206.5%203.1-1.3-2.9-6.4h6.3z%22%20fill=%22%23ece9e1%22%20stroke=%22%231c1b17%22%20stroke-width=%221.5%22%20stroke-linejoin=%22round%22/%3E%3Cpath%20d=%22M5.9%207.4v8%22%20stroke=%22%230d6b63%22%20stroke-width=%221.3%22%20stroke-linecap=%22round%22/%3E%3C/svg%3E") 4 3, auto;
+    --kg-cursor-link: url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2224%22%20height=%2224%22%20viewBox=%220%200%2024%2024%22%3E%3Cpath%20d=%22M4%202.5v17.2l4.6-4.3%202.9%206.5%203.1-1.3-2.9-6.4h6.3z%22%20fill=%22%235cc4b6%22%20stroke=%22%231c1b17%22%20stroke-width=%221.5%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E") 4 3, pointer;
+  }
+}
+html {
+  cursor: var(--kg-cursor);
+}
+:is(a[href], button:not(:disabled), [role="button"], [role="option"], summary, label[for], select, .cursor-pointer) {
+  cursor: var(--kg-cursor-link);
+}
+
+/* Theme switch: the new theme is revealed by a circle (components/theme-toggle.tsx), so the
+   default cross-fade is off. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* Page content arrives in order: each block of a page rises in a beat after the one before. */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+    filter: blur(4px);
+  }
+}
+.stagger > * {
+  animation: rise-in 560ms var(--ease-ui) backwards;
+}
+.stagger > :nth-child(2) {
+  animation-delay: 70ms;
+}
+.stagger > :nth-child(3) {
+  animation-delay: 140ms;
+}
+.stagger > :nth-child(4) {
+  animation-delay: 210ms;
+}
+.stagger > :nth-child(5) {
+  animation-delay: 280ms;
+}
+.stagger > :nth-child(6) {
+  animation-delay: 350ms;
+}
+.stagger > :nth-child(n + 7) {
+  animation-delay: 420ms;
+}
+
+/* Table rows on first paint: a quick cascade down the first rows. */
+@keyframes row-in {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
+.rows-in > tr {
+  animation: row-in 380ms var(--ease-ui) backwards;
+}
+.rows-in > tr:nth-child(2) {
+  animation-delay: 30ms;
+}
+.rows-in > tr:nth-child(3) {
+  animation-delay: 60ms;
+}
+.rows-in > tr:nth-child(4) {
+  animation-delay: 90ms;
+}
+.rows-in > tr:nth-child(5) {
+  animation-delay: 120ms;
+}
+.rows-in > tr:nth-child(6) {
+  animation-delay: 150ms;
+}
+.rows-in > tr:nth-child(7) {
+  animation-delay: 180ms;
+}
+.rows-in > tr:nth-child(n + 8) {
+  animation-delay: 210ms;
+}
+
+/* A clickable row shows an accent bar sliding down its left edge. */
+.row-hover {
+  background-image: linear-gradient(var(--color-accent), var(--color-accent));
+  background-size: 2px 0%;
+  background-position: 0 50%;
+  background-repeat: no-repeat;
+  transition:
+    background-size 200ms var(--ease-ui),
+    background-color 150ms var(--ease-ui);
+}
+.row-hover:hover {
+  background-size: 2px 100%;
+}
