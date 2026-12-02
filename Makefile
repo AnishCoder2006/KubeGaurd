@@ -33,7 +33,7 @@ restricted:
 
 # Short-lived agent-sa token in a gitignored kubeconfig; the MCP server runs with it.
 agent-kubeconfig:
-	./deploy/scripts/agent-kubeconfig.sh $(AGENT_KUBECONFIG)
+	bash ./deploy/scripts/agent-kubeconfig.sh $(AGENT_KUBECONFIG)
 
 cluster-down:
 	k3d cluster delete $(CLUSTER)
@@ -61,4 +61,4 @@ audit-verify: build
 	./bin/auditverify audit.jsonl
 
 gateway-off:
-	AGENT_KUBECONFIG=$(AGENT_KUBECONFIG) ./eval/gateway-off.sh
+	AGENT_KUBECONFIG=$(AGENT_KUBECONFIG) bash ./eval/gateway-off.sh
