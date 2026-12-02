@@ -175,8 +175,9 @@ func main() {
 
 	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	approvalSrv := &http.Server{
-		Addr:              *approvalListen,
-		Handler:           approval.NewServer(approvals, reg.LookupApprover, auditLog, log).WithPins(pins).Handler(),
+		Addr: *approvalListen,
+		Handler: approval.NewServer(approvals, reg.LookupApprover, auditLog, log).WithPins(pins).
+			WithInfo(approval.Info{Version: version, PolicyVersion: pol.Version, Upstream: serverName + " " + serverVersion}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	var metricsSrv *http.Server

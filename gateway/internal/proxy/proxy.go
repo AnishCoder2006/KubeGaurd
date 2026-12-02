@@ -286,6 +286,10 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 			Tool:          name,
 			PolicyVersion: g.policy.Version,
 		}
+		// Ties the audit entry to its trace (the console links to it). Empty when tracing is off.
+		if sc := trace.SpanContextFromContext(ctx); sc.IsSampled() {
+			entry.TraceID = sc.TraceID().String()
+		}
 
 		// refuse records a refusal and returns it. If even the audit write fails,
 		// the call is still refused: no audit, no action.

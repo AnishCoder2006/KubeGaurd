@@ -16,3 +16,11 @@ updates:
   - package-ecosystem: docker
     directory: /gateway
     schedule: { interval: weekly }
+  - package-ecosystem: npm
+    directory: /console
+    schedule: { interval: weekly }
+    groups:
+      next-react: { patterns: ["next", "react", "react-dom", "eslint-config-next", "@types/react*"] }
+  - package-ecosystem: docker
+    directory: /console
+    schedule: { interval: weekly }

@@ -198,6 +198,27 @@ func (s *Store) ListPending(ctx context.Context, now time.Time) ([]*Request, err
 	return out, rows.Err()
 }
 
+// ListRecent returns the newest rows in any state (the console's approval history).
+func (s *Store) ListRecent(ctx context.Context, limit int) ([]*Request, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM approvals ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }() // read-only; rows.Err() below reports read errors
+	var out []*Request
+	for rows.Next() {
+		r, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // exactlyOne runs one UPDATE and checks that it changed exactly one row.
 func (s *Store) exactlyOne(ctx context.Context, query string, args ...any) error {
 	res, err := s.db.ExecContext(ctx, query, args...)
