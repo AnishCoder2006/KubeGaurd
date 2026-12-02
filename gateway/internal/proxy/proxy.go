@@ -73,9 +73,9 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 	}
 
 	g := &Gateway{
-		upstream: session,
-		servers:  map[string]*mcp.Server{},
-		roles:    cfg.Roles,
+		upstream:  session,
+		servers:   map[string]*mcp.Server{},
+		roles:     cfg.Roles,
 		policy:    cfg.Policy,
 		audit:     cfg.Audit,
 		approvals: cfg.Approvals,
@@ -206,14 +206,20 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 			return refuse(policy.Deny, "unknown-decision", "denied", Denied("unknown policy decision"))
 		}
 
-		if decision == policy.Approve {
-			insp, err := g.inspector.Inspect(ctx, name, req.Params.Arguments, reqs)
+		// Every write (and every call sent for approval) is dry-run first, as agent-sa. If Kubernetes
+		// would refuse it, deny now with Kubernetes' reason rather than forwarding or asking a human.
+		var insp Inspection
+		if decision == policy.Approve || isWrite(reqs) {
+			insp, err = g.inspector.Inspect(ctx, name, req.Params.Arguments, reqs)
 			if err != nil {
 				return refuse(policy.Deny, "inspect-error", "denied", Denied("could not check the target object: "+err.Error()))
 			}
 			if insp.Rejected != "" {
 				return refuse(policy.Deny, "dry-run", "denied", Denied("kubernetes rejected the dry run: "+insp.Rejected))
 			}
+		}
+
+		if decision == policy.Approve {
 			res, err := g.approvals.Check(ctx, approval.Call{
 				Agent: agent, Tool: name, Arguments: req.Params.Arguments,
 				PolicyVersion: g.policy.Version, ResourceVersion: insp.ResourceVersion,
@@ -261,6 +267,16 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 			"outcome", outcome, "ms", time.Since(start).Milliseconds())
 		return res, err
 	}
+}
+
+// isWrite reports whether any request changes the cluster (or execs into it).
+func isWrite(reqs []normalize.Request) bool {
+	for _, r := range reqs {
+		if r.Verb != "get" && r.Verb != "list" {
+			return true
+		}
+	}
+	return false
 }
 
 // Denied builds the error result every refusal uses. The replay client looks for this prefix.

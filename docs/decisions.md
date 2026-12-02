@@ -55,6 +55,24 @@ POSTs that need a CSRF token = HMAC(per-start secret, approver + request ID); cr
 `frame-ancestors 'none'` CSP and `Cache-Control: no-store`. Rejected: a login form with session
 cookies (more state to protect for one approver on a laptop).
 
+## Every write is dry-run first, not only the ones sent for approval
+Before an allowed write is forwarded, and before a pending approval is created, the gateway runs
+the change against Kubernetes as agent-sa with `dryRun=All` (server-side apply with field manager
+`kubernetes-mcp-server`, a merge patch of `/scale`, or a delete). If Kubernetes refuses (RBAC,
+Pod Security, the admission policy, not found), the call is denied with Kubernetes' own message
+instead of forwarding it or asking a human. Doing this for allowed writes too means a rule
+mistake in `policies/base.yaml` is still caught before the MCP server acts: with
+`deny-dangerous-content` commented out, a privileged pod in sandbox was denied by the dry run
+(`violates PodSecurity "restricted:latest"`). Cost: one extra GET and one dry-run request per write.
+The approver sees a unified YAML diff (status, managedFields, resourceVersion, uid, generation,
+creationTimestamp and the last-applied annotation stripped), `replicas: X → Y` for scale, and
+the object for deletes. `pods_exec` has no dry run; the pod must exist and the command is shown.
+
+## sandbox Role: agent-sa may patch pods
+Server-side apply needs `patch`, even to create a new object. With only `create, delete` on pods,
+agent-sa could not apply any pod in sandbox. `patch` on pods was added to the sandbox Role only;
+staging and prod-demo are unchanged.
+
 ## The gateway's own cluster checks use a tiny REST client, not client-go
 `internal/kube` reads the agent kubeconfig (token + CA only; insecure TLS refused), does
 discovery to map kind -> resource, and makes the few GET / dry-run calls the gateway needs, as

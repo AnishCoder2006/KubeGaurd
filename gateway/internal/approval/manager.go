@@ -54,7 +54,9 @@ func (m *Manager) ttl() time.Duration {
 }
 
 // URL is where a human approves request id.
-func (m *Manager) URL(id string) string { return strings.TrimSuffix(m.BaseURL, "/") + "/approvals/" + id }
+func (m *Manager) URL(id string) string {
+	return strings.TrimSuffix(m.BaseURL, "/") + "/approvals/" + id
+}
 
 // Check handles a call that policy marked "approve". detail (the dry-run diff) is stored with a
 // new pending request and shown to the approver.
