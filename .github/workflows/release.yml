@@ -1,6 +1,7 @@
 name: release
 # Week 6: on a v* tag (git tag v0.6.0 && git push origin v0.6.0):
-#   - gateway image for linux/amd64 and linux/arm64 to ghcr.io/<owner>/kubeguard-gateway, with
+#   - gateway and console images for linux/amd64 and linux/arm64 to ghcr.io/<owner>/kubeguard-gateway
+#     and ghcr.io/<owner>/kubeguard-console, each with
 #     SBOM and provenance attestations, signed with cosign (keyless, GitHub OIDC)
 #   - Helm chart to oci://ghcr.io/<owner>/charts/kubeguard, signed the same way, and attached to
 #     the GitHub release
@@ -18,6 +19,9 @@ permissions:
 jobs:
   image:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        component: [gateway, console] # ghcr.io/<owner>/kubeguard-<component>, built from ./<component>
     permissions:
       contents: read
       packages: write # push to GHCR
@@ -30,7 +34,7 @@ jobs:
         name: Version and lowercase image name (GHCR names must be lowercase)
         run: |
           echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kubeguard-gateway" >> "$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kubeguard-${{ matrix.component }}" >> "$GITHUB_ENV"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -46,7 +50,7 @@ jobs:
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: gateway
+          context: ${{ matrix.component }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
