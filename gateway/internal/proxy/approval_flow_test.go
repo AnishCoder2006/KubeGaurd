@@ -164,6 +164,32 @@ func TestExpiredRequestsAreRefused(t *testing.T) {
 	if code := h.decide(t, id2, true); code != http.StatusConflict {
 		t.Fatalf("late approval: status %d, want 409", code)
 	}
+
+	// The agent asks again: a request nobody decided is retired and a fresh one opened right away,
+	// rather than a refusal the agent has to retry past.
+	got := call(t, cs, "pods_exec", execArgs)
+	if !strings.HasPrefix(got, "kubeguard: approval required: ") {
+		t.Fatalf("retry after an undecided request expired: %q", got)
+	}
+	if id3 := approvalID(t, got); id3 == id2 {
+		t.Fatal("the expired request was reused")
+	}
+}
+
+// An undecided request that expired doesn't block the same call later (it used to be refused once).
+func TestUndecidedExpiredRequestIsReplaced(t *testing.T) {
+	h := start(t)
+	cs, _ := h.connect(t, operatorKey)
+	id := approvalID(t, call(t, cs, "pods_exec", execArgs))
+	h.clock.advance(time.Hour)
+	got := call(t, cs, "pods_exec", execArgs)
+	if !strings.HasPrefix(got, "kubeguard: approval required: ") || approvalID(t, got) == id {
+		t.Fatalf("after expiry: %q", got)
+	}
+	h.decide(t, approvalID(t, got), true)
+	if got := call(t, cs, "pods_exec", execArgs); !strings.HasPrefix(got, "upstream: pods_exec") {
+		t.Fatalf("approved retry: %q", got)
+	}
 }
 
 func TestApproverCanDeny(t *testing.T) {

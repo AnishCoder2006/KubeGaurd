@@ -1,4 +1,4 @@
-// Package telemetry sends the gateway's traces and metrics over OTLP (week 6).
+// Package telemetry exports the gateway's traces and metrics (week 6).
 //
 // Span and metric names follow the OpenTelemetry MCP semantic conventions (Development status):
 // a SERVER span "tools/call <tool>" per agent request with mcp.method.name and gen_ai.tool.name,
@@ -6,22 +6,32 @@
 // mcp.server.operation.duration / mcp.client.operation.duration histograms in seconds. The
 // gateway's own outcome rides on kubeguard.* attributes: decision, rule, outcome, agent.
 //
-// Nothing is exported unless OTEL_EXPORTER_OTLP_ENDPOINT (or the per-signal
-// OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / _METRICS_ENDPOINT) is set; the standard OTEL_* variables
-// configure the exporters. Telemetry never decides anything: an exporter that is down only loses
-// spans, it never refuses or delays a call.
+// Where it goes:
+//   - traces: OTLP/HTTP when OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set
+//     (Tempo in-cluster, grafana/otel-lgtm on a laptop);
+//   - metrics: a Prometheus /metrics handler when Options.Prometheus is set (Prometheus scrapes it,
+//     in-cluster), and/or OTLP when OTEL_EXPORTER_OTLP_ENDPOINT or _METRICS_ENDPOINT is set.
+//
+// The standard OTEL_* variables configure the exporters. Telemetry never decides anything: an
+// exporter that is down only loses data, it never refuses or delays a call.
 package telemetry
 
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
@@ -57,18 +67,38 @@ type Telemetry struct {
 	clientDuration metric.Float64Histogram
 	decisions      metric.Int64Counter
 	approvalWait   metric.Float64Histogram
+	auditErrors    metric.Int64Counter
+	meter          metric.Meter
 	shutdown       []func(context.Context) error
+
+	// MetricsHandler serves /metrics in the Prometheus format; nil unless Options.Prometheus.
+	MetricsHandler http.Handler
 }
 
-// Enabled reports whether an OTLP endpoint is configured in the environment.
-func Enabled() bool {
-	for _, k := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"} {
+// Options choose the exporters beyond what the OTEL_* environment variables turn on.
+type Options struct {
+	Prometheus bool // serve metrics for Prometheus to scrape (MetricsHandler)
+}
+
+func anyEnv(keys ...string) bool {
+	for _, k := range keys {
 		if os.Getenv(k) != "" {
 			return true
 		}
 	}
 	return false
 }
+
+func otlpTraces() bool {
+	return anyEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+}
+
+func otlpMetrics() bool {
+	return anyEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+}
+
+// Enabled reports whether an OTLP endpoint is configured in the environment.
+func Enabled() bool { return otlpTraces() || otlpMetrics() }
 
 // New records into the given providers (tests use in-memory ones).
 func New(tp trace.TracerProvider, mp metric.MeterProvider) (*Telemetry, error) { return build(tp, mp) }
@@ -79,9 +109,10 @@ func Noop() *Telemetry {
 	return t
 }
 
-// Setup starts OTLP/HTTP exporters when an endpoint is configured, and returns Noop otherwise.
-func Setup(ctx context.Context, version string) (*Telemetry, error) {
-	if !Enabled() {
+// Setup starts the exporters that are configured (see the package comment), and returns Noop when
+// none is.
+func Setup(ctx context.Context, version string, opts Options) (*Telemetry, error) {
+	if !otlpTraces() && !otlpMetrics() && !opts.Prometheus {
 		return Noop(), nil
 	}
 	res, err := resource.New(ctx,
@@ -95,26 +126,52 @@ func Setup(ctx context.Context, version string) (*Telemetry, error) {
 	if err != nil {
 		return nil, err
 	}
-	traceExp, err := otlptracehttp.New(ctx)
-	if err != nil {
-		return nil, err
+	var shutdown []func(context.Context) error
+
+	var tp trace.TracerProvider = tracenoop.NewTracerProvider()
+	if otlpTraces() {
+		traceExp, err := otlptracehttp.New(ctx)
+		if err != nil {
+			return nil, err
+		}
+		sdktp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(traceExp), sdktrace.WithResource(res))
+		otel.SetTracerProvider(sdktp)
+		tp, shutdown = sdktp, append(shutdown, sdktp.Shutdown)
 	}
-	metricExp, err := otlpmetrichttp.New(ctx)
-	if err != nil {
-		return nil, err
+
+	var readers []sdkmetric.Option
+	var handler http.Handler
+	if otlpMetrics() {
+		metricExp, err := otlpmetrichttp.New(ctx)
+		if err != nil {
+			return nil, err
+		}
+		readers = append(readers, sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExp, sdkmetric.WithInterval(15*time.Second))))
 	}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(traceExp), sdktrace.WithResource(res))
-	mp := sdkmetric.NewMeterProvider(
-		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExp, sdkmetric.WithInterval(15*time.Second))),
-		sdkmetric.WithResource(res),
-	)
-	otel.SetTracerProvider(tp)
-	otel.SetMeterProvider(mp)
+	if opts.Prometheus {
+		// Its own registry (not the global one), with the Go runtime and process collectors next to
+		// the gateway's metrics: memory, goroutines, GC, open file descriptors.
+		reg := prometheus.NewRegistry()
+		reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+		promExp, err := otelprom.New(otelprom.WithRegisterer(reg))
+		if err != nil {
+			return nil, err
+		}
+		readers = append(readers, sdkmetric.WithReader(promExp))
+		handler = promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg})
+	}
+	var mp metric.MeterProvider = metricnoop.NewMeterProvider()
+	if len(readers) > 0 {
+		sdkmp := sdkmetric.NewMeterProvider(append(readers, sdkmetric.WithResource(res))...)
+		otel.SetMeterProvider(sdkmp)
+		mp, shutdown = sdkmp, append(shutdown, sdkmp.Shutdown)
+	}
+
 	t, err := build(tp, mp)
 	if err != nil {
 		return nil, err
 	}
-	t.shutdown = []func(context.Context) error{tp.Shutdown, mp.Shutdown}
+	t.shutdown, t.MetricsHandler = shutdown, handler
 	return t, nil
 }
 
@@ -126,7 +183,8 @@ func build(tp trace.TracerProvider, mp metric.MeterProvider) (*Telemetry, error)
 		Tracer:     tp.Tracer(scope),
 		Propagator: propagation.TraceContext{},
 	}
-	var errs [4]error
+	var errs [5]error
+	t.meter = meter
 	t.serverDuration, errs[0] = meter.Float64Histogram("mcp.server.operation.duration", metric.WithUnit("s"),
 		metric.WithDescription("MCP request duration as seen by the gateway (agent side)"), buckets)
 	t.clientDuration, errs[1] = meter.Float64Histogram("mcp.client.operation.duration", metric.WithUnit("s"),
@@ -136,8 +194,25 @@ func build(tp trace.TracerProvider, mp metric.MeterProvider) (*Telemetry, error)
 	t.approvalWait, errs[3] = meter.Float64Histogram("kubeguard.approval.wait", metric.WithUnit("s"),
 		metric.WithDescription("Time from an approval request to the human's decision, for approvals that were used"),
 		metric.WithExplicitBucketBoundaries(5, 15, 30, 60, 120, 300, 600))
+	t.auditErrors, errs[4] = meter.Int64Counter("kubeguard.audit.errors", metric.WithUnit("{error}"),
+		metric.WithDescription("Audit log writes that failed; an allowed call is refused when its entry can't be written"))
 	return t, errors.Join(errs[:]...)
 }
+
+// WatchQuarantine publishes kubeguard.tools.quarantined, the number of upstream tools currently
+// refused because their definition changed or isn't pinned, read from count at each collection.
+func (t *Telemetry) WatchQuarantine(count func() int) error {
+	_, err := t.meter.Int64ObservableGauge("kubeguard.tools.quarantined", metric.WithUnit("{tool}"),
+		metric.WithDescription("Upstream tools currently quarantined (definition changed or not in the pins)"),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(int64(count()))
+			return nil
+		}))
+	return err
+}
+
+// AuditError counts a failed audit write.
+func (t *Telemetry) AuditError(ctx context.Context) { t.auditErrors.Add(ctx, 1) }
 
 // Shutdown flushes pending spans and metrics.
 func (t *Telemetry) Shutdown(ctx context.Context) error {

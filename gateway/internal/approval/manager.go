@@ -90,12 +90,19 @@ func (m *Manager) Check(ctx context.Context, call Call, rule string, reqs []norm
 		switch {
 		case latest.State == Pending && !expired:
 			return Result{Action: Wait, Step: "approval-pending", Request: latest, URL: m.URL(latest.ID)}, nil
-		case (latest.State == Pending || latest.State == Approved) && expired:
-			if err := m.Store.Mark(ctx, latest.ID, Expired, Pending, Approved); err != nil && !errors.Is(err, ErrNoChange) {
+		case latest.State == Approved && expired:
+			// A human approved it but the call never came back in time: say so, don't run it.
+			if err := m.Store.Mark(ctx, latest.ID, Expired, Approved); err != nil && !errors.Is(err, ErrNoChange) {
 				return Result{}, err
 			}
 			return Result{Action: Refuse, Step: "approval-expired", Request: latest,
 				Reason: "approval expired; retry the call to request a new one"}, nil
+		case latest.State == Pending && expired:
+			// Nobody decided in time. Retire it and fall through to a fresh request, so the agent
+			// gets a new approval URL now instead of a refusal it has to retry past.
+			if err := m.Store.Mark(ctx, latest.ID, Expired, Pending); err != nil && !errors.Is(err, ErrNoChange) {
+				return Result{}, err
+			}
 		case latest.State == Used && now.Before(latest.UsedAt.Add(m.ttl())):
 			return Result{Action: Refuse, Step: "approval-already-used", Request: latest,
 				Reason: "this approval was already used; each approval runs the call once"}, nil

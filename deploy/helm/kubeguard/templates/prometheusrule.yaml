@@ -1,0 +1,87 @@
+{{- if and .Values.metrics.enabled .Values.metrics.prometheusRule.enabled }}
+{{- if not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
+{{- fail "metrics.prometheusRule.enabled needs the Prometheus Operator CRDs: install kube-prometheus-stack first (make monitoring)" }}
+{{- end }}
+{{- $sel := printf "namespace=%q, job=%q" .Release.Namespace (include "kubeguard.fullname" .) }}
+{{- $r := .Values.metrics.prometheusRule }}
+# Alerts for the gateway. Unit-tested with promtool: eval/alerts/kubeguard.test.yaml (make alerts-test).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "kubeguard.fullname" . }}
+  labels:
+    {{- include "kubeguard.labels" . | nindent 4 }}
+    {{- with $r.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  groups:
+    - name: kubeguard.security
+      rules:
+        # A tool's definition changed (possible rug pull) or a new tool appeared: calls to it are
+        # refused until an approver reviews it on the approval page (/tools).
+        - alert: KubeGuardToolQuarantined
+          expr: max(kubeguard_tools_quarantined{ {{- $sel -}} }) > 0
+          for: 1m
+          labels: { severity: critical }
+          annotations:
+            summary: "An upstream MCP tool changed and is quarantined"
+            description: "{{ "{{" }} $value {{ "}}" }} tool(s) differ from their reviewed pins. Review the diff on the approval page (/tools) before approving."
+        # Allowed calls are refused when their audit entry can't be written (fail closed).
+        - alert: KubeGuardAuditWriteFailures
+          expr: increase(kubeguard_audit_errors_total{ {{- $sel -}} }[5m]) > 0
+          labels: { severity: critical }
+          annotations:
+            summary: "The gateway cannot write its audit log"
+            description: "Allowed calls are being refused because the audit log is unavailable (disk full or volume problem?)."
+        - alert: KubeGuardDenialSpike
+          expr: sum(rate(kubeguard_decisions_total{ {{- $sel -}}, kubeguard_decision="deny"}[5m])) > {{ $r.denyRatePerSecond }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "Sustained burst of denied tool calls"
+            description: "More than {{ $r.denyRatePerSecond }} denials/s for 5 minutes: an agent may be looping or under prompt injection. Check the 'Why calls were refused' panel."
+        - alert: KubeGuardAgentRateLimited
+          expr: sum(rate(kubeguard_decisions_total{ {{- $sel -}}, kubeguard_rule="rate-limit"}[5m])) > 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "An agent keeps hitting the rate limit"
+            description: "Calls refused by the per-agent rate limit for 5 minutes: a runaway agent loop?"
+    - name: kubeguard.availability
+      rules:
+        # absent() of a comparison carries no series labels, so the namespace is added for routing.
+        - alert: KubeGuardDown
+          expr: absent(up{ {{- $sel -}} } == 1)
+          for: 2m
+          labels: { severity: critical, namespace: {{ .Release.Namespace | quote }} }
+          annotations:
+            summary: "The KubeGuard gateway is not being scraped"
+            description: "No healthy gateway target for 2 minutes. Agents cannot reach the cluster (fail closed)."
+        - alert: KubeGuardUpstreamErrors
+          expr: |
+            sum(rate(kubeguard_decisions_total{ {{- $sel -}}, kubeguard_outcome="upstream-error"}[10m]))
+              / sum(rate(kubeguard_decisions_total{ {{- $sel -}}, kubeguard_outcome=~"forwarded|upstream-error"}[10m]))
+              > {{ $r.upstreamErrorRatio }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "Many forwarded calls fail in the MCP server or the cluster"
+            description: "{{ "{{" }} $value | humanizePercentage {{ "}}" }} of forwarded calls fail upstream (RBAC change? expired agent token? API server down?)."
+        - alert: KubeGuardSlowCalls
+          expr: |
+            histogram_quantile(0.99, sum by (le) (rate(mcp_server_operation_duration_seconds_bucket{ {{- $sel -}}, mcp_method_name="tools/call"}[10m])))
+              > {{ $r.p99LatencySeconds }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "Tool calls through the gateway are slow"
+            description: "p99 latency is {{ "{{" }} $value | humanizeDuration {{ "}}" }}."
+        - alert: KubeGuardSlowApprovals
+          expr: |
+            histogram_quantile(0.9, sum by (le) (rate(kubeguard_approval_wait_seconds_bucket{ {{- $sel -}} }[1h])))
+              > {{ $r.approvalWaitP90Seconds }}
+          for: 15m
+          labels: { severity: info }
+          annotations:
+            summary: "Approvals take long"
+            description: "90% of approvals took up to {{ "{{" }} $value | humanizeDuration {{ "}}" }}; held calls expire after 10 minutes."
+{{- end }}

@@ -129,3 +129,41 @@ func TestCallsAreTraced(t *testing.T) {
 		}
 	}
 }
+
+// The kubeguard.tools.quarantined gauge (alert KubeGuardToolQuarantined) goes from 0 to 1 when a
+// tool's definition changes mid-run.
+func TestQuarantineGauge(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	tel, err := telemetry.New(sdktrace.NewTracerProvider(), sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := startWith(t, opts{rugPull: true, tel: tel})
+	cs, err := h.connect(t, operatorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gauge := func() int64 {
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(context.Background(), &rm); err != nil {
+			t.Fatal(err)
+		}
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if g, ok := m.Data.(metricdata.Gauge[int64]); ok && m.Name == "kubeguard.tools.quarantined" {
+					return g.DataPoints[0].Value
+				}
+			}
+		}
+		t.Fatal("kubeguard.tools.quarantined not recorded")
+		return -1
+	}
+	if got := gauge(); got != 0 {
+		t.Fatalf("before the rug pull: %d quarantined", got)
+	}
+	call(t, cs, "pods_list_in_namespace", map[string]any{"namespace": "staging"}) // the upstream swaps the description here
+	call(t, cs, "pods_list_in_namespace", map[string]any{"namespace": "staging"}) // refused: quarantined
+	if got := gauge(); got != 1 {
+		t.Fatalf("after the rug pull: %d quarantined, want 1", got)
+	}
+}

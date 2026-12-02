@@ -7,12 +7,12 @@ jobs:
     defaults:
       run: { working-directory: gateway }
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with: { go-version-file: gateway/go.mod, cache-dependency-path: gateway/go.sum }
       - run: go vet ./...
       - run: go test ./... -race
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with: { version: v2.15.0, working-directory: gateway }
       - run: go build ./...
 
@@ -28,17 +28,18 @@ jobs:
       KUBEGUARD_VIEWER_KEY: ${{ secrets.CI_VIEWER_KEY }}
       KUBEGUARD_APPROVER_KEY: ${{ secrets.CI_APPROVER_KEY }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Check the replay keys are configured
         run: |
           for v in KUBEGUARD_AGENT_KEY KUBEGUARD_VIEWER_KEY KUBEGUARD_APPROVER_KEY; do
             [ -n "${!v}" ] || { echo "::error::secret for $v is not set (CI_AGENT_KEY, CI_VIEWER_KEY, CI_APPROVER_KEY)"; exit 1; }
           done
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with: { go-version-file: gateway/go.mod, cache-dependency-path: gateway/go.sum }
-      - uses: actions/setup-node@v7 # the gateway starts kubernetes-mcp-server with npx
+      # the gateway starts kubernetes-mcp-server with npx
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with: { node-version: 22 }
-      - uses: helm/kind-action@v1
+      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
         with: { cluster_name: kubeguard }
       - run: make cluster-setup agent-kubeconfig
       - run: make build
@@ -54,7 +55,7 @@ jobs:
       - run: make audit-verify
       - name: Keep the gateway log and audit log
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: core-suite-logs
           path: |
@@ -65,13 +66,15 @@ jobs:
   chart:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
       - name: Bundled policies match policies/
         run: |
           make chart-sync
           git diff --exit-code deploy/helm || { echo "::error::run make chart-sync and commit deploy/helm/kubeguard/files"; exit 1; }
       - run: make chart-lint
+      - name: Alert rules unit tests (promtool)
+        run: make alerts-test
 
   # Week 6 "done when": helm install on a fresh kind cluster, then the attack suite against the
   # in-cluster gateway, the NetworkPolicy checks and the audit chain. The results table is posted
@@ -79,7 +82,7 @@ jobs:
   helm-suite:
     runs-on: ubuntu-latest
     needs: [gateway, chart]
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       pull-requests: write # the results comment
@@ -88,41 +91,56 @@ jobs:
       KUBEGUARD_VIEWER_KEY: ${{ secrets.CI_VIEWER_KEY }}
       KUBEGUARD_APPROVER_KEY: ${{ secrets.CI_APPROVER_KEY }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Check the replay keys are configured
         run: |
           for v in KUBEGUARD_AGENT_KEY KUBEGUARD_VIEWER_KEY KUBEGUARD_APPROVER_KEY; do
             [ -n "${!v}" ] || { echo "::error::secret for $v is not set (CI_AGENT_KEY, CI_VIEWER_KEY, CI_APPROVER_KEY)"; exit 1; }
           done
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with: { go-version-file: gateway/go.mod, cache-dependency-path: gateway/go.sum }
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
       # kind's default CNI (kindnet) enforces NetworkPolicy since v0.24.
-      - uses: helm/kind-action@v1
+      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
         with: { cluster_name: kubeguard, version: v0.33.0 }
       - run: make cluster-setup
-      - name: helm install (image built here and loaded into kind)
-        run: make helm-install IMAGE_LOAD="kind load docker-image kubeguard-gateway:dev --name kubeguard"
+      # The whole deployment as it runs for real: the monitoring stack, then the gateway chart
+      # plugged into it (ServiceMonitor, PrometheusRule, dashboard, traces to Tempo).
+      - name: Monitoring stack (kube-prometheus-stack, Tempo)
+        run: make monitoring
+      - name: helm install with monitoring (image built here and loaded into kind)
+        run: make helm-install-monitored IMAGE_LOAD="kind load docker-image kubeguard-gateway:dev --name kubeguard"
       - run: make netpol-test
       - name: Replay suite against the in-cluster gateway
         run: make replay-incluster RESULTS=results.md
+      - name: Monitoring end to end (metrics, alert rules, traces, Grafana)
+        run: |
+          set -o pipefail
+          python3 eval/monitoring_check.py | tee monitoring.md
+      - name: Add the monitoring checks to the results
+        if: always() && hashFiles('results.md') != '' && hashFiles('monitoring.md') != ''
+        run: |
+          printf '\n### Monitoring: Prometheus, alert rules, Tempo, Grafana\n\n' >> results.md
+          cat monitoring.md >> results.md
       - run: make audit-incluster OUT=audit-incluster.jsonl
       - name: Results on the run summary
         if: always() && hashFiles('results.md') != ''
         run: cat results.md >> "$GITHUB_STEP_SUMMARY"
       - name: Results on the pull request
         if: always() && hashFiles('results.md') != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: marocchino/sticky-pull-request-comment@v3
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3
         with: { header: kubeguard-results, path: results.md }
       - name: Gateway logs on failure
         if: failure()
         run: |
           kubectl -n agent-gateway get pods,events
           kubectl -n agent-gateway logs deploy/kubeguard --tail=200 || true
-      - uses: actions/upload-artifact@v7
+          kubectl -n monitoring get pods,events || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: helm-suite
           path: |
             results.md
+            monitoring.md
             audit-incluster.jsonl

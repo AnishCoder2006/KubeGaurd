@@ -39,7 +39,10 @@ agent, policy_version, resource_version}, stores a pending row (SQLite via the p
 `kubeguard: approval required: <url>`. A human approves on the approval page (:8090). The agent
 retries the identical call; the gateway recomputes the ID and consumes the approved row with one
 `UPDATE ... RETURNING` that must hit exactly one row, then forwards. Rows expire 10 minutes after
-creation. A retry then gets: already used, denied by the approver, or expired, each a deny. A
+creation. A retry then gets: already used, denied by the approver, or (approved but) expired,
+each a deny. A request nobody decided in time is retired and a fresh one opened on the next retry,
+so the agent gets a new URL instead of a refusal it has to retry past (found when a rerun of the
+replay suite hit requests left pending an hour earlier). A
 second "loose" ID without the resourceVersion catches an approved call whose target changed
 afterwards: that retry is denied as stale instead of quietly opening a new request.
 Every step is audited (`approval-required`, `approval-pending`, `approved` /
@@ -174,10 +177,52 @@ Each agent request is a SERVER span `tools/call <tool>` (`mcp.method.name`, `gen
 the dry run, the approval check and a CLIENT span for the upstream call. A `traceparent` in the
 agent's `params._meta` is continued and passed on to the upstream. Metrics:
 `mcp.server.operation.duration`, `mcp.client.operation.duration`, `kubeguard.decisions`,
-`kubeguard.approval.wait`. Nothing is exported unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and an
-exporter that is down never blocks a call. Local stack: `grafana/otel-lgtm` (`make observe`).
-Writing the middleware found a crash: `tools/list` without params is a typed-nil params value whose
-`GetMeta` panics; `metaOf` checks for it.
+`kubeguard.approval.wait`, `kubeguard.tools.quarantined` (gauge), `kubeguard.audit.errors`. An
+exporter that is down never blocks a call. Writing the middleware found a crash: `tools/list`
+without params is a typed-nil params value whose `GetMeta` panics; `metaOf` checks for it.
+
+## Monitoring in the cluster: kube-prometheus-stack + Tempo, metrics pulled, traces pushed
+`make monitoring` installs two pinned Helm releases in their own `monitoring` namespace:
+kube-prometheus-stack (Prometheus Operator, Prometheus, Alertmanager, Grafana, kube-state-metrics,
+node-exporter) and Tempo (single binary). The KubeGuard chart plugs into them with optional,
+CRD-checked pieces (`deploy/helm/values-monitoring.yaml`):
+- Metrics are pulled. The gateway serves `/metrics` (`--metrics-listen :9464`) on its own port,
+  with Go runtime and process metrics, and a ServiceMonitor tells Prometheus to scrape it. Its own
+  port lets the NetworkPolicy open it to the monitoring namespace only, while :8080 stays
+  agent-only. Pulling is the Prometheus norm: a scrape that fails shows as `up == 0`, which
+  `KubeGuardDown` alerts on; a push that stops just goes quiet.
+- Traces are pushed over OTLP to Tempo (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`); metrics aren't
+  pushed too, so nothing is counted twice.
+- A PrometheusRule holds 8 alerts: tool quarantined, audit write failures, gateway down (critical);
+  denial spike, agent rate-limited, upstream errors, slow calls (warning); slow approvals (info).
+  `make alerts-test` renders the rules from the chart and runs promtool unit tests (fires on bad
+  series, stays quiet on healthy ones) with the Prometheus version the stack runs.
+- The dashboard ships as a ConfigMap the Grafana sidecar loads; the Prometheus, Tempo and
+  Alertmanager datasources have fixed uids the dashboard refers to. Grafana's admin password is
+  generated at install (`make grafana` prints it), never a default.
+- `eval/monitoring_check.py` (in CI after the replay suite) asks the live stack whether everything
+  arrived: target up, decisions recorded, rules loaded and healthy, traces in Tempo including
+  refused calls, dashboard provisioned, datasources healthy.
+
+Rejected: making the stack a subchart of the KubeGuard chart. Monitoring is shared platform
+infrastructure with its own lifecycle; an app chart that installs a Prometheus Operator collides
+with the one a real cluster already has. Rejected for in-cluster use: `grafana/otel-lgtm`, a single
+demo container (it stays as `make observe` for the gateway binary on a laptop). Sized for a laptop:
+Prometheus keeps 2 days, Tempo 24 hours on an emptyDir; etcd, scheduler, controller-manager and
+kube-proxy monitors are off because k3s and kind don't expose them; node-exporter runs without the
+host root mount, which Docker Desktop doesn't share. Tempo 2.x serves its API on 3200, not 3100
+(the first datasource URL was wrong; the end-to-end check caught it).
+
+`make helm-install` reuses the local tag `kubeguard-gateway:dev`, so it now writes the image ID into
+a pod annotation: a rebuilt image changes the pod template and Helm rolls the Deployment. Before
+that, an upgrade after a rebuild kept the old pod running the old binary.
+
+## GitHub Actions pinned by commit SHA, kept current by Dependabot
+Every `uses:` names a commit SHA with its version tag as a comment; `.github/dependabot.yml` bumps
+both weekly (Actions, Go modules, Docker base images). A tag can be moved or deleted; a SHA can't.
+The first v0.1.0 release run failed because `sigstore/cosign-installer` publishes no `v4` tag,
+and actionlint doesn't catch a tag that doesn't exist. That failed run published nothing, so
+v0.1.0 was re-tagged on the fixed commit.
 
 ## Release: tag -> multi-arch image, SBOM, cosign, OCI chart (week 6)
 `release.yml` builds linux/amd64 and linux/arm64 with buildx, pushes to GHCR with SBOM and
@@ -203,11 +248,12 @@ run.
 - Laptop setup only: the agent-sa token lasts 1 hour and the MCP server reads it once at startup;
   rerun `make agent-kubeconfig` and restart the gateway when it expires. In-cluster, the token
   rotates on its own (see above).
-- GitHub Actions are referenced by version tags, not commit SHAs, so a moved or deleted tag changes
-  or breaks CI and the release. The first v0.1.0 run failed at job setup because
-  `sigstore/cosign-installer` has no `v4` tag (pinned to `v4.1.4`); actionlint doesn't catch a tag
-  that doesn't exist. The failed run published nothing, so v0.1.0 was re-tagged on the fixed commit.
-  Possible fix: pin every action by SHA and let Dependabot update them.
+- Alertmanager has no receivers configured (the stack's default "null" receiver): alerts show in
+  Prometheus, Alertmanager and the dashboard, but notify nobody until a Slack or email receiver is
+  added in `deploy/observability/kube-prometheus-stack.yaml`.
+- Monitoring data is short-lived by design for a lab: Prometheus keeps 2 days, Tempo 24 hours on an
+  emptyDir (lost when its pod restarts). The audit log, not the traces, is the record of what
+  happened.
 - The in-cluster gateway is a single replica: no high availability. A restart drops MCP sessions
   (and their taint, which only makes the next session start clean, as with a new session today).
 - NetworkPolicy egress allows the API server ports to any address unless
@@ -239,7 +285,9 @@ run.
   is never pruned.
 - The replay suite is stateful (probe pod, approvals, staging replicas). It cleans up after a full
   run, but approvals are single-use: rerunning against the same approvals database within 10
-  minutes fails the approve-and-retry cases. Wait 10 minutes or delete `data/approvals.db` first.
+  minutes fails the approve-and-retry cases (an identical approved call within 10 minutes is a
+  replay, and is refused). Wait 10 minutes or use a fresh approvals database; CI always starts
+  fresh.
 - Approvals are bound to the target's resourceVersion, which also changes when a controller
   updates the object's status. An approval for a Deployment that is still rolling out or scaling
   can go stale before the retry, and the agent has to ask again. Found in CI: a case that scaled

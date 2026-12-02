@@ -52,6 +52,7 @@ func main() {
 	upstreamCmd := flag.String("upstream-cmd", "", "run this MCP server instead of kubernetes-mcp-server (tests, e.g. the rug-pull server)")
 	upstreamBin := flag.String("upstream-bin", "", "run this kubernetes-mcp-server binary (the container image ships one) instead of npx; must be --upstream-version")
 	writePins := flag.String("write-pins", "", "write the upstream's current tool fingerprints to this file and exit")
+	metricsListen := flag.String("metrics-listen", "", "serve Prometheus metrics on this address at /metrics (e.g. :9464); its own port, so a NetworkPolicy can open it to the monitoring namespace only")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -59,7 +60,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	tel, err := telemetry.Setup(ctx, version)
+	tel, err := telemetry.Setup(ctx, version, telemetry.Options{Prometheus: *metricsListen != ""})
 	if err != nil {
 		fatal(log, "telemetry", err)
 	}
@@ -178,6 +179,19 @@ func main() {
 		Handler:           approval.NewServer(approvals, reg.LookupApprover, auditLog, log).WithPins(pins).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	var metricsSrv *http.Server
+	if *metricsListen != "" {
+		mm := http.NewServeMux()
+		mm.Handle("/metrics", tel.MetricsHandler)
+		metricsSrv = &http.Server{Addr: *metricsListen, Handler: mm, ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			log.Info("metrics listening", "addr", *metricsListen)
+			// Metrics are not a safety check: if this port fails the gateway keeps serving agents.
+			if err := metricsSrv.ListenAndServe(); err != http.ErrServerClosed {
+				log.Error("metrics server", "err", err)
+			}
+		}()
+	}
 	go func() {
 		<-ctx.Done()
 		if err := srv.Shutdown(context.Background()); err != nil {
@@ -185,6 +199,11 @@ func main() {
 		}
 		if err := approvalSrv.Shutdown(context.Background()); err != nil {
 			log.Error("shutdown approval page", "err", err)
+		}
+		if metricsSrv != nil {
+			if err := metricsSrv.Shutdown(context.Background()); err != nil {
+				log.Error("shutdown metrics", "err", err)
+			}
 		}
 	}()
 	go func() {
@@ -195,7 +214,7 @@ func main() {
 		}
 	}()
 	log.Info("gateway listening", "addr", *listen, "agents", len(reg.Agents), "policy_version", pol.Version,
-		"version", version, "telemetry", telemetry.Enabled())
+		"version", version, "otlp", telemetry.Enabled(), "metrics", *metricsListen)
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Error("server", "err", err)
 	}

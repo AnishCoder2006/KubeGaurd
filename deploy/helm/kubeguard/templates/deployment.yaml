@@ -48,21 +48,33 @@ spec:
             - --rate={{ .Values.gateway.rate }}
             - --burst={{ .Values.gateway.burst }}
             - --max-output={{ .Values.gateway.maxOutputBytes }}
+            {{- if .Values.metrics.enabled }}
+            - --metrics-listen=:{{ .Values.metrics.port }}
+            {{- end }}
             {{- range .Values.gateway.extraArgs }}
             - {{ . | quote }}
             {{- end }}
           {{- if .Values.otel.endpoint }}
           env:
+            # POD_NAME first: $(VAR) only expands variables defined earlier in the list.
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            {{- if .Values.metrics.enabled }}
+            # Prometheus scrapes the metrics, so only traces are pushed.
+            - { name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ printf "%s/v1/traces" (trimSuffix "/" .Values.otel.endpoint) | quote }} }
+            {{- else }}
             - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ .Values.otel.endpoint | quote }} }
+            {{- end }}
             - { name: OTEL_SERVICE_NAME, value: {{ .Values.otel.serviceName | quote }} }
             - name: OTEL_RESOURCE_ATTRIBUTES
               value: "k8s.namespace.name={{ .Release.Namespace }},k8s.pod.name=$(POD_NAME)"
-            - name: POD_NAME
-              valueFrom: { fieldRef: { fieldPath: metadata.name } }
           {{- end }}
           ports:
             - { name: mcp, containerPort: 8080, protocol: TCP }
             - { name: approvals, containerPort: 8090, protocol: TCP }
+            {{- if .Values.metrics.enabled }}
+            - { name: metrics, containerPort: {{ .Values.metrics.port }}, protocol: TCP }
+            {{- end }}
           # /healthz answers only once the upstream is running and its tools match the pins.
           startupProbe:
             httpGet: { path: /healthz, port: mcp }

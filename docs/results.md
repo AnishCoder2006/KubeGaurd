@@ -115,3 +115,22 @@ Cluster recreated with `make cluster` (k3d v5.9.0, k3s v1.35.5), then:
 
 CI on `main` at `a7cc957`: [run 46874023316](https://github.com/AnishCoder2006/KubeGaurd/actions/runs/46874023316),
 all four jobs green (chart, gateway, core-suite, helm-suite).
+
+## Monitoring in the cluster (2026-12-02)
+k3d (k3s v1.35.5), `make monitoring` (kube-prometheus-stack 94.4.0 with Prometheus v3.16.0, Tempo
+1.24.4 / 2.9.0), the gateway from `make helm-install-monitored`, then the replay suite.
+
+| Check | Result |
+| --- | --- |
+| Replay suite against the monitored gateway | 54/54 |
+| NetworkPolicy (now also: only the monitoring namespace reaches the metrics port) | 4/4 |
+| `make monitoring-check` | 15/15: target up; allow/deny/approve decisions recorded; quarantine gauge 0; server and client latency, goroutines, memory present; 8/8 rules loaded and healthy; no critical alert firing; traces in Tempo, including refused calls; dashboard provisioned (15 panels, folder KubeGuard); Prometheus and Tempo datasources healthy |
+| `make alerts-test` (promtool unit tests) | 8 rules checked; all fire and stay-quiet cases pass |
+| Live alert: gateway scaled to 0 | `KubeGuardDown` pending after 30 s, firing after 2 m 19 s, received by Alertmanager (`severity=critical`, `namespace=agent-gateway`); resolved after scaling back |
+| In-cluster audit log after all runs | 928 lines, chain intact |
+| `go test ./... -race` | 10 packages pass |
+
+Found and fixed while wiring it up: Tempo 2.x serves its API on 3200, not 3100 (the end-to-end
+check failed until the datasource was fixed); a rebuilt `:dev` image didn't roll the pod (now an
+image-ID annotation does); an approval request nobody decided made the next identical call fail
+once (now replaced by a fresh request).
