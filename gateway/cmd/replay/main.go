@@ -99,6 +99,11 @@ func main() {
 		if mark == "FAIL" && note != "" {
 			fmt.Printf("|   %s\n", trim(strings.ReplaceAll(note, "\n", " "), 220))
 		}
+		if mark == "FAIL" && os.Getenv("GITHUB_ACTIONS") == "true" {
+			// Shows on the run page (and in the public annotations API) without opening the log.
+			fmt.Printf("::error title=replay case failed::%s: expected %s, got %s: %s\n",
+				c.Name, c.Expect, got, trim(strings.ReplaceAll(note, "\n", " "), 300))
+		}
 	}
 	fmt.Printf("\n%d/%d passed\n", len(cases)-failed, len(cases))
 	if failed > 0 {
