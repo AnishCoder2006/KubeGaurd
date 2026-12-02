@@ -217,6 +217,13 @@ func (s *Store) Lookup(name string) (Status, bool) {
 	return st, ok
 }
 
+// Count is how many upstream tools the last check saw.
+func (s *Store) Count() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.current)
+}
+
 // Quarantined lists the tools waiting for a human, by name.
 func (s *Store) Quarantined() []Status {
 	s.mu.RLock()
