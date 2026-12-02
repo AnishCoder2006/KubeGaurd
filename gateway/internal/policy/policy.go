@@ -51,28 +51,8 @@ func Parse(data []byte) (*Engine, error) {
 	sum := sha256.Sum256(data)
 	e.Version = hex.EncodeToString(sum[:])[:12]
 
-	env, err := cel.NewEnv(
-		cel.Variable("req", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("session", cel.MapType(cel.StringType, cel.DynType)),
-	)
-	if err != nil {
-		return nil, err
-	}
 	for i := range e.Rules {
-		r := &e.Rules[i]
-		switch r.Decision {
-		case Allow, Approve, Deny:
-		default:
-			return nil, fmt.Errorf("rule %s: unknown decision %q", r.Name, r.Decision)
-		}
-		ast, iss := env.Compile(r.When)
-		if iss.Err() != nil {
-			return nil, fmt.Errorf("rule %s: %w", r.Name, iss.Err())
-		}
-		if ast.OutputType() != cel.BoolType {
-			return nil, fmt.Errorf("rule %s must return true or false", r.Name)
-		}
-		if r.prg, err = env.Program(ast); err != nil {
+		if err := e.Rules[i].compile(); err != nil {
 			return nil, err
 		}
 	}
@@ -80,6 +60,65 @@ func Parse(data []byte) (*Engine, error) {
 		e.Default = Deny
 	}
 	return &e, nil
+}
+
+func newEnv() (*cel.Env, error) {
+	return cel.NewEnv(
+		cel.Variable("req", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Variable("session", cel.MapType(cel.StringType, cel.DynType)),
+	)
+}
+
+func (r *rule) compile() error {
+	switch r.Decision {
+	case Allow, Approve, Deny:
+	default:
+		return fmt.Errorf("rule %s: unknown decision %q", r.Name, r.Decision)
+	}
+	env, err := newEnv()
+	if err != nil {
+		return err
+	}
+	ast, iss := env.Compile(r.When)
+	if iss.Err() != nil {
+		return fmt.Errorf("rule %s: %w", r.Name, iss.Err())
+	}
+	if ast.OutputType() != cel.BoolType {
+		return fmt.Errorf("rule %s must return true or false", r.Name)
+	}
+	r.prg, err = env.Program(ast)
+	return err
+}
+
+// RuleInfo is one rule as written in the policy file.
+type RuleInfo struct {
+	Name     string   `json:"name"`
+	When     string   `json:"when"`
+	Decision Decision `json:"decision"`
+}
+
+// List returns the rules in the order they are checked.
+func (e *Engine) List() []RuleInfo {
+	out := make([]RuleInfo, len(e.Rules))
+	for i, r := range e.Rules {
+		out[i] = RuleInfo{Name: r.Name, When: r.When, Decision: r.Decision}
+	}
+	return out
+}
+
+// WithFirst returns a copy of the engine with one more rule checked before all the others: a
+// draft from rule suggestions or the console's playground, replayed against the audit log. It
+// is never used to decide a live call.
+func (e *Engine) WithFirst(d RuleInfo) (*Engine, error) {
+	if d.Name == "" {
+		return nil, fmt.Errorf("the rule needs a name")
+	}
+	r := rule{Name: d.Name, When: d.When, Decision: d.Decision}
+	if err := r.compile(); err != nil {
+		return nil, err
+	}
+	out := &Engine{Rules: append([]rule{r}, e.Rules...), Default: e.Default, Version: e.Version + "+draft"}
+	return out, nil
 }
 
 // Decide checks every Request a call produces. The strictest result wins: deny > approve > allow.
