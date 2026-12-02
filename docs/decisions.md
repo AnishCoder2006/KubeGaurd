@@ -234,8 +234,14 @@ run.
 - Rate-limit buckets and the CSRF secret live in memory and reset on restart. `data/approvals.db`
   is never pruned.
 - The replay suite is stateful (probe pod, approvals, staging replicas). It cleans up after a full
-  run; after an aborted run, wait 10 minutes or delete `data/approvals.db` before rerunning.
-- The CI core-suite job has not run on GitHub yet: it needs the three secrets and a push.
+  run, but approvals are single-use: rerunning against the same approvals database within 10
+  minutes fails the approve-and-retry cases. Wait 10 minutes or delete `data/approvals.db` first.
+- Approvals are bound to the target's resourceVersion, which also changes when a controller
+  updates the object's status. An approval for a Deployment that is still rolling out or scaling
+  can go stale before the retry, and the agent has to ask again. Found in CI: a case that scaled
+  prod-demo/api and then asked to scale it back lost that race on one of two runs (the cases now
+  scale to the current count). Possible fix: bind approvals to `metadata.generation` plus a hash
+  of the spec, which status updates don't touch.
 
 ## Protocol versions seen
 | Client | Version negotiated |
