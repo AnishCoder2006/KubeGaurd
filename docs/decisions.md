@@ -240,6 +240,73 @@ phase (3 calls/s) is the one that shows the gateway's own cost. The benchmark ga
 agent rate limit so the numbers measure latency, not refusals; any refused or failed call stops the
 run.
 
+## Approver console: a separate Next.js app, a backend for the browser
+The approval page on :8090 is server-rendered HTML with no JavaScript: enough to approve a call,
+not to watch an agent work. The console (`console/`, Next.js App Router) is a separate app and a
+separate image, so the gateway binary stays small and has no UI dependencies, and the console can
+be left out (`console.enabled: false`, the default).
+- **The gateway grows a read API, not a UI.** On the approval port, behind the same approver-key
+  check: `/api/v1/whoami`, `/summary` (counts plus a time series and the top deny rules for a
+  window), `/audit` (newest first, filtered by agent, tool, decision, outcome, session or text),
+  `/audit/verify`, `/approvals` (pending or history) and `/events`, a Server-Sent Events stream of
+  audit entries. The audit log publishes an entry to subscribers only after it is fsynced, so the
+  live view never shows a decision the log doesn't have; a slow subscriber loses entries instead
+  of slowing calls down. Approve, deny and trust still go through the existing CSRF-protected
+  form endpoints; the console fetches the token first like a browser would.
+- **Keys stay on the server.** Signing in checks the key with `/whoami` (agent keys are refused)
+  and stores it in an httpOnly, SameSite=Strict cookie encrypted with `SESSION_SECRET` (JWE,
+  `dir` + A256GCM, 8 hours). Browser JavaScript never sees a key and only talks to its own origin:
+  pages and server actions call the gateway, and `/api/events` relays the event stream with the key
+  added. Rejected: putting the key in `localStorage` and calling the gateway from the browser (any
+  XSS would leak it, and the gateway would need CORS).
+- **No agent key in the console, ever.** It was tempting to run the replay suite from a button.
+  It would make the console hold both an agent key and an approver key, so one compromised process
+  could make a risky call and approve it. The console can read and decide, not act.
+- **Strict CSP with a nonce per request** (`proxy.ts`, Next 16's name for middleware): scripts
+  only from this origin and with the nonce (`'strict-dynamic'`, no `unsafe-inline`), stylesheets
+  and `<style>` elements likewise (`style-src-elem`), `frame-ancestors 'none'`, `connect-src
+  'self'`. One relaxation, on purpose: `style-src-attr 'unsafe-inline'`. Motion (the animation
+  library) writes animation state into `style` attributes, also in the server HTML; attributes
+  can't run script, and React escapes everything it renders. Motion's own `<style>` element (for
+  exit animations) gets the request's nonce through `MotionConfig`. The e2e test checks the shape
+  of the header.
+- **NetworkPolicy both ways.** Only pods labelled as the console reach :8090 in-cluster; agents
+  still can't. Nothing reaches the console unless `console.ingressFrom` says so (people use a
+  port-forward). The console's own egress is DNS and the gateway's :8090. Its pod has no service
+  account token, runs as non-root on a read-only root filesystem (distroless Node.js, 73 MB).
+- **Traces link to decisions.** Each audit entry now carries the trace ID of its span (when
+  sampled), and the console links a decision to that trace in Grafana's Tempo view.
+- **Design.** A palette of its own: warm paper and soot neutrals, a deep teal for links, focus
+  and the mark, ink-filled primary buttons (an earlier saturated blue read as a template default).
+  Type is Geist + Geist Mono, the pairing taste-skill deals for developer tools. Every colour token
+  is a CSS `light-dark()` pair: the dark theme is its own steps of the same hues, chosen with a
+  toggle (kept in a cookie so the server renders it, no inline script) or, without a choice, from
+  the system setting. The decision colours (allowed green, ran after approval steel blue, held
+  amber, refused red) pass the dataviz skill's palette validator (lightness band, chroma, CVD and
+  normal-vision separation, 3:1 against the panel) in both themes; light-mode amber is under 3:1,
+  so every status also carries a text label. Text colours are 4.5:1 or more.
+- **Motion with a job.** Built on Animate UI primitives and Motion: page blocks rise in order,
+  table rows cascade in and a new live row drops in, counts roll to new values, bars grow, the
+  sidebar highlight and segmented controls slide to the selection, the details drawer is a sheet,
+  decided approvals shrink away, the theme opens as a circle from its button (View Transitions
+  API). All of it stops under `prefers-reduced-motion`. The drawer renders in a portal on
+  `<body>`: an animated ancestor would otherwise become the containing block of a `fixed` element.
+  The audit filters are a themed listbox with the keyboard of a native select. The cursor is the
+  normal arrow restyled per theme as a small SVG system cursor (teal over clickable things): an
+  overlay that follows the pointer lags and covers content, a system cursor does neither.
+- **A public landing page at `/`.** What KubeGuard does, the ten steps a call goes through (a
+  diagram with pulsing lines and the taste-skill `iris-opens` moment), what the console shows, and
+  the way in. It holds no data; the console moved to `/overview`. Every number on it comes from
+  `docs/results.md`. Built with the taste-skill (software page, collage hero); its gate ended
+  `OPEN` after three rounds with findings judged false (a link underline effect read as a busy
+  ground), two waivers (the hero's float card, the moment's own layer) and the phone hero height
+  fixed afterwards.
+- **Tested end to end.** `make console-e2e` (Playwright, in CI after the replay suite) drives a
+  real agent session over MCP: a log read taints the session, a ConfigMap write is held, the
+  request appears live in the console, a person approves it in the browser, the retry runs once and
+  shows live, a second identical call needs a new approval, and the audit page verifies the chain.
+  It also checks the landing page's way in, the CSP header and that an agent key can't sign in.
+
 ## Known limits
 - Each call costs about 20-30 ms (p50) through the gateway on this laptop. Most of it is deliberate:
   the per-call pin re-check (one upstream tools/list round trip plus about 3.6 ms to fingerprint 20
@@ -270,6 +337,13 @@ run.
 - Redaction is pattern-based. It misses secrets in unusual formats and is a safety net behind
   RBAC (agent-sa can't read Secrets) and the deny-secret-access rule, not a guarantee.
 - Agent keys and approver keys don't expire. Rotate by replacing the hash and restarting the gateway.
+- The console signs people in with the approver key itself: there is no SSO, no per-person
+  account beyond the key's name, and signing out doesn't revoke a copied cookie before it expires
+  (8 hours). Rotating `SESSION_SECRET` ends every session. Serve it over HTTPS and set
+  `console.cookieSecure` anywhere but localhost.
+- The live view is best effort: a browser that falls behind, or a gateway restart, drops events
+  from the stream. The console reconnects by itself, and a page reload reads the audit log,
+  which is complete.
 - The approval page is plain HTTP on :8090. Keys cross the network in clear unless it stays on
   localhost or sits behind TLS. Same for the agent endpoint on :8080.
 - One approver is enough: there is no two-person rule, and nothing stops an approver from
