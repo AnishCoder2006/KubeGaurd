@@ -1,0 +1,18 @@
+# Keeps pinned dependencies current. GitHub Actions are pinned by commit SHA (a moved or deleted
+# tag can't change what runs); Dependabot bumps the SHA and its version comment together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ["*"] }
+  - package-ecosystem: gomod
+    directory: /gateway
+    schedule: { interval: weekly }
+    groups:
+      opentelemetry: { patterns: ["go.opentelemetry.io/*"] }
+      prometheus: { patterns: ["github.com/prometheus/*"] }
+  - package-ecosystem: docker
+    directory: /gateway
+    schedule: { interval: weekly }

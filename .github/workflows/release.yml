@@ -25,18 +25,18 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: v
         name: Version and lowercase image name (GHCR names must be lowercase)
         run: |
           echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kubeguard-gateway" >> "$GITHUB_ENV"
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.IMAGE }}
           tags: |
@@ -44,7 +44,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=sha
       - id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: gateway
           platforms: linux/amd64,linux/arm64
@@ -54,7 +54,8 @@ jobs:
           build-args: VERSION=${{ github.ref_name }}
           sbom: true
           provenance: mode=max
-      - uses: sigstore/cosign-installer@v4.1.4 # no moving v4 tag upstream; v4 fails to resolve
+      # no moving v4 tag upstream: pinned to a full version
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the image (by digest, so the signature covers every tag and platform)
         run: cosign sign --yes "${IMAGE}@${{ steps.build.outputs.digest }}"
 
@@ -66,9 +67,10 @@ jobs:
       packages: write
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5
-      - uses: sigstore/cosign-installer@v4.1.4 # no moving v4 tag upstream; v4 fails to resolve
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+      # no moving v4 tag upstream: pinned to a full version
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Package (chart and app version = the tag; image tag defaults to the app version)
         run: |
           make chart-sync
@@ -84,7 +86,7 @@ jobs:
           digest="$(echo "$out" | sed -n 's/^Digest: //p')"
           [ -n "$digest" ] || { echo "::error::no digest from helm push"; exit 1; }
           cosign sign --yes "ghcr.io/$OWNER/charts/kubeguard@$digest"
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           files: dist/kubeguard-*.tgz
           generate_release_notes: true
