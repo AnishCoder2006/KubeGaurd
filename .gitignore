@@ -6,3 +6,4 @@ audit*.jsonl
 *.db
 __pycache__/
 .venv/
+data/

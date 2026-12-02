@@ -54,6 +54,35 @@ agents:
 	}
 }
 
+func TestApprovers(t *testing.T) {
+	approverKey := "approver-key-0123456789abcdef0123456789ab"
+	r, err := Parse([]byte(`
+roles: {viewer: [pods_get]}
+agents:   [{name: bot, role: viewer, key_sha256: ` + hashOf(key) + `}]
+approvers:
+  - {name: anish, key_sha256: ` + hashOf(approverKey) + `}
+  - {name: later, key_sha256: REPLACE_ME}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, ok := r.LookupApprover(approverKey); !ok || name != "anish" {
+		t.Fatalf("approver lookup = %q %v", name, ok)
+	}
+	if _, ok := r.LookupApprover(key); ok {
+		t.Fatal("agent key accepted as approver key")
+	}
+	if _, ok := r.Lookup(approverKey); ok {
+		t.Fatal("approver key accepted as agent key")
+	}
+	if _, err := Parse([]byte(`
+roles: {viewer: []}
+agents:    [{name: bot, role: viewer, key_sha256: ` + hashOf(key) + `}]
+approvers: [{name: anish, key_sha256: ` + hashOf(key) + `}]`)); err == nil {
+		t.Fatal("approver sharing an agent key was accepted")
+	}
+}
+
 func TestParseRejects(t *testing.T) {
 	h := hashOf(key)
 	for name, doc := range map[string]string{

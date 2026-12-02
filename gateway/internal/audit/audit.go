@@ -21,7 +21,9 @@ type Entry struct {
 	Decision      string              `json:"decision"`
 	Rule          string              `json:"rule"`
 	PolicyVersion string              `json:"policy_version"`
-	Outcome       string              `json:"outcome"` // forwarded, upstream-error, denied, approval-required
+	Outcome       string              `json:"outcome"` // forwarded, upstream-error, denied, approval-required, ...
+	ApprovalID    string              `json:"approval_id,omitempty"`
+	Approver      string              `json:"approver,omitempty"`
 	Prev          string              `json:"prev"`
 	Hash          string              `json:"hash"`
 }

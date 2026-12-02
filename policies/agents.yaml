@@ -14,3 +14,8 @@ agents:
   - name: claude-code
     role: viewer
     key_sha256: "REPLACE_ME"
+
+# Humans who approve held calls on the approval page (:8090). Separate keys from agents.
+approvers:
+  - name: anish
+    key_sha256: "12943c81db2afef7e67263f95b7c54e4b49199bf34050931bc644e85f2b9a20f"
