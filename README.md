@@ -56,6 +56,24 @@ make audit-incluster     # copy the audit log off its volume and verify the hash
 Approve held calls: `kubectl -n agent-gateway port-forward svc/kubeguard 8090`, open
 http://localhost:8090 and give your approver key as the password (any username).
 
+### Monitoring (Prometheus, Alertmanager, Grafana, Tempo)
+
+```bash
+make monitoring              # kube-prometheus-stack + Tempo in the "monitoring" namespace (pinned versions)
+make helm-install-monitored  # the gateway with ServiceMonitor, alert rules, dashboard, traces to Tempo
+                             # (released chart: add -f deploy/helm/values-monitoring.yaml to helm install)
+make replay-incluster        # some traffic
+make monitoring-check        # metrics scraped, 8 alert rules healthy, traces in Tempo, dashboard loaded
+make grafana                 # http://localhost:3000, prints the generated admin password
+```
+
+Prometheus scrapes the gateway's `/metrics` (its own port, open only to the monitoring namespace);
+traces go to Tempo over OTLP. Grafana opens with the "KubeGuard gateway" dashboard: decisions, top
+deny rules, latency, approval wait, tools in quarantine, audit failures, firing KubeGuard alerts,
+memory, and a Tempo table of refused calls you can click into. The alerts (tool quarantined, audit
+write failures, gateway down, denial spike, rate-limited agent, upstream errors, slow calls, slow
+approvals) are unit-tested with promtool: `make alerts-test`.
+
 Verify the image before installing:
 
 ```bash
@@ -78,7 +96,9 @@ make bench            # latency: direct vs through the gateway, plus Go micro-be
 make pins             # after upgrading kubernetes-mcp-server: re-fingerprint its tools, review, commit
 
 make helm-install     # build the image locally, load it into k3d, helm install
-make observe          # Grafana on http://localhost:3000 (admin/admin), dashboard "KubeGuard gateway";
+make helm-install-monitored  # same, plugged into make monitoring
+make alerts-test      # promtool unit tests for the alert rules
+make observe          # no cluster: Grafana+Tempo+Prometheus in one container on http://localhost:3000;
                       # run the gateway with OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 ```
 
@@ -121,14 +141,14 @@ The full list, with reasons, is under "Known limits" in [docs/decisions.md](docs
 | `gateway/internal/kube` | Minimal Kubernetes REST client (token or rotating tokenFile) | 4, 6 |
 | `gateway/internal/pin` | Tool-definition fingerprints (RFC 8785 + SHA-256), quarantine of changed tools | 5 |
 | `gateway/internal/redact` | Masks secrets in tool output, caps its size | 5 |
-| `gateway/internal/telemetry` | OTLP traces and metrics following the OTel MCP conventions | 6 |
+| `gateway/internal/telemetry` | Traces (OTLP) and metrics (Prometheus `/metrics` or OTLP) following the OTel MCP conventions | 6 |
 | `gateway/cmd/` | `gateway`, `replay` (scripted cases), `bench`, `rugpull` (malicious test server), `keygen`, `auditverify` | 1-6 |
 | `gateway/Dockerfile` | Distroless image: gateway + checksum-pinned kubernetes-mcp-server binary, amd64/arm64 | 6 |
-| `deploy/helm/kubeguard` | Helm chart: gateway as agent-sa, NetworkPolicy, PVC for audit log and approvals | 6 |
+| `deploy/helm/kubeguard` | Helm chart: gateway as agent-sa, NetworkPolicy, PVC for audit log and approvals; optional ServiceMonitor, PrometheusRule, Grafana dashboard | 6 |
 | `deploy/k8s`, `deploy/admission` | Demo app, agent-sa RBAC, the `agent-guardrails` admission policy | 1, 4 |
-| `deploy/observability` | Grafana dashboard for `make observe` (grafana/otel-lgtm) | 6 |
+| `deploy/observability` | kube-prometheus-stack and Tempo values (`make monitoring`), the Grafana dashboard | 6 |
 | `policies/` | Base policy, agent keys/roles, reviewed tool pins, untrusted tools | 3, 5 |
-| `eval/` | 54 replay cases and fixtures, rug-pull demo, gateway-off, NetworkPolicy, in-cluster and benchmark scripts | 1-6 |
+| `eval/` | 54 replay cases and fixtures, rug-pull demo, gateway-off, NetworkPolicy, in-cluster, monitoring and benchmark checks, alert-rule unit tests | 1-6 |
 | `docs/` | Decisions (with known limits), tool map, results | all |
 | `agent/`, `runbook-mcp/`, `runbooks/` | Empty until Phase 3 | later |
 
