@@ -94,6 +94,15 @@ func TestCallsAreTraced(t *testing.T) {
 	if a["mcp.session.id"] == "" {
 		t.Error("allowed call: no mcp.session.id")
 	}
+	// The audit entry carries the same trace ID, so the console can link to the trace.
+	if es := h.entries(t); len(es) == 0 || es[0].TraceID != agentTrace {
+		t.Errorf("audit entry trace_id = %q, want %s", func() string {
+			if len(es) == 0 {
+				return ""
+			}
+			return es[0].TraceID
+		}(), agentTrace)
+	}
 
 	if s := byName["tools/call resources_get"]; len(s) != 1 || attrs(s[0])["kubeguard.rule"] != "deny-secret-access" ||
 		attrs(s[0])["kubeguard.decision"] != "deny" {

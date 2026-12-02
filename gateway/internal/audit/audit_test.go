@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write3(t *testing.T) string {
@@ -66,5 +67,56 @@ func TestVerifyCatchesDeletion(t *testing.T) {
 	}
 	if _, err := Verify(path); err == nil {
 		t.Fatal("deletion not detected")
+	}
+}
+
+// The console's live view: subscribers get each entry after it is on disk, in order; a subscriber
+// that doesn't read never blocks the gateway.
+func TestSubscribeAndRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+
+	live, cancel := l.Subscribe(8)
+	stuck, cancelStuck := l.Subscribe(1) // never read: must not block Append
+	defer cancelStuck()
+	for _, tool := range []string{"a", "b", "c"} {
+		if err := l.Append(Entry{Tool: tool, Decision: "allow"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"a", "b", "c"} {
+		select {
+		case e := <-live:
+			if e.Tool != want || e.Hash == "" {
+				t.Fatalf("live entry %+v, want tool %s with its hash", e, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("no live entry for %s", want)
+		}
+	}
+	if len(stuck) != 1 {
+		t.Fatalf("full subscriber holds %d entries, want 1 (the rest dropped)", len(stuck))
+	}
+	cancel()
+	if err := l.Append(Entry{Tool: "d"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, open := <-live; open {
+		t.Fatal("cancelled subscription still delivers")
+	}
+
+	got, err := Read(path, 2, func(e Entry) bool { return e.Decision == "allow" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Tool != "c" || got[1].Tool != "b" {
+		t.Fatalf("Read newest first, filtered, limited: %+v", got)
+	}
+	if l.Path() != path {
+		t.Fatal("Path")
 	}
 }
