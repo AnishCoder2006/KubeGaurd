@@ -1,0 +1,179 @@
+/* The landing page at "/" (taste-skill: software page, collage hero, dark band, one moment).
+   Only classes prefixed lp- live here, plus the variables the iris-opens moment reads. */
+
+.lp {
+  /* what public/assets/moments/iris-opens/moment.css reads */
+  --bg: var(--color-ground);
+  --surface: var(--color-panel);
+  --accent: var(--color-accent);
+  --r-lg: 8px;
+  --nav: 72px;
+  scroll-behavior: auto;
+}
+
+/* One section per screen: the hero and every section exactly one screen at desktop sizes; on a
+   phone a section is at least a screen and grows with what it holds. */
+.lp-screen {
+  min-height: 100svh;
+}
+@media (min-width: 1280px) and (min-height: 760px) {
+  .lp-screen {
+    height: 100svh;
+  }
+}
+
+/* The page's one content width: equal left and right edges everywhere. */
+.lp-wrap {
+  width: min(100% - 2 * var(--lp-gut, 24px), 1280px);
+  margin-inline: auto;
+}
+@media (min-width: 640px) {
+  .lp-wrap {
+    --lp-gut: 48px;
+  }
+}
+@media (min-width: 1280px) {
+  .lp-wrap {
+    --lp-gut: 80px;
+  }
+}
+
+/* The hero enters once on load: words rise in order, the picture follows. */
+@keyframes lp-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+[data-enter] .lp-in {
+  animation: lp-rise 620ms var(--ease-ui) backwards;
+}
+[data-enter] .lp-in-1 {
+  animation-delay: 60ms;
+}
+[data-enter] .lp-in-2 {
+  animation-delay: 140ms;
+}
+[data-enter] .lp-in-3 {
+  animation-delay: 220ms;
+}
+[data-enter] .lp-in-4 {
+  animation-delay: 300ms;
+}
+[data-enter] .lp-in-5 {
+  animation-delay: 380ms;
+}
+
+/* The hero's lit frame: a sage ground in the palette's teal with one soft light. */
+.lp-lit {
+  background:
+    radial-gradient(70% 60% at 22% 12%, light-dark(rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.08)), transparent 70%),
+    radial-gradient(90% 80% at 100% 100%, light-dark(rgb(13 107 99 / 0.22), rgb(92 196 182 / 0.16)), transparent 70%),
+    light-dark(#c9d3cf, #1f2a28);
+}
+
+/* The product window runs 28px past the frame's right edge and is cut by the frame's bottom. */
+.lp-window {
+  position: absolute;
+  left: 64px;
+  top: 64px;
+  width: calc(100% - 64px + 28px);
+  height: calc(100% - 64px + 40px);
+}
+/* Below desktop the window sits whole inside the frame (no cut edges on a phone or tablet). */
+@media (max-width: 1023px) {
+  .lp-window {
+    position: relative;
+    left: auto;
+    top: auto;
+    width: auto;
+    height: auto;
+    margin: 12px;
+  }
+}
+
+/* The result card's loop: finished first, a hold, then its three steps arrive 0.7 s apart. */
+.lp-step {
+  transition:
+    opacity 260ms var(--ease-ui),
+    transform 260ms var(--ease-ui);
+}
+.lp-card[data-shown="0"] .lp-step[data-at="1"],
+.lp-card[data-shown="0"] .lp-step[data-at="2"],
+.lp-card[data-shown="0"] .lp-step[data-at="3"],
+.lp-card[data-shown="0"] .lp-step[data-at="4"],
+.lp-card[data-shown="1"] .lp-step[data-at="2"],
+.lp-card[data-shown="1"] .lp-step[data-at="3"],
+.lp-card[data-shown="1"] .lp-step[data-at="4"],
+.lp-card[data-shown="2"] .lp-step[data-at="3"],
+.lp-card[data-shown="2"] .lp-step[data-at="4"],
+.lp-card[data-shown="3"] .lp-step[data-at="4"] {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+/* Pulses running along the diagram's lines. */
+@keyframes lp-pulse-x {
+  from {
+    background-position: -40px 0;
+  }
+  to {
+    background-position: calc(100% + 40px) 0;
+  }
+}
+@keyframes lp-pulse-y {
+  from {
+    background-position: 0 -40px;
+  }
+  to {
+    background-position: 0 calc(100% + 40px);
+  }
+}
+.lp-line-x,
+.lp-line-y {
+  background-repeat: no-repeat;
+  background-color: rgb(255 255 255 / 0.16);
+}
+.lp-line-x {
+  height: 1px;
+  background-image: linear-gradient(90deg, transparent, var(--lp-pulse, #7ed3c7), transparent);
+  background-size: 40px 1px;
+  animation: lp-pulse-x 2.8s linear infinite;
+}
+.lp-line-y {
+  width: 1px;
+  background-image: linear-gradient(180deg, transparent, var(--lp-pulse, #7ed3c7), transparent);
+  background-size: 1px 40px;
+  animation: lp-pulse-y 2.8s linear infinite;
+}
+.lp-line-x[data-delay="1"],
+.lp-line-y[data-delay="1"] {
+  animation-delay: 0.9s;
+}
+.lp-line-x[data-delay="2"],
+.lp-line-y[data-delay="2"] {
+  animation-delay: 1.8s;
+}
+.lp-paused .lp-line-x,
+.lp-paused .lp-line-y {
+  animation-play-state: paused;
+}
+
+/* A linked card lifts 2px; its fragment answers the pointer. */
+.lp-card-link {
+  transition:
+    transform 150ms var(--ease-ui),
+    border-color 150ms var(--ease-ui);
+}
+.lp-card-link:hover {
+  transform: translateY(-2px);
+  border-color: var(--color-line-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-enter] .lp-in,
+  .lp-line-x,
+  .lp-line-y {
+    animation: none;
+  }
+}
