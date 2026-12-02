@@ -1,0 +1,16 @@
+# Turns on the KubeGuard chart's monitoring integration once the stack is installed (make
+# monitoring): Prometheus scrapes the gateway, alert rules load, the Grafana dashboard appears and
+# traces go to Tempo.
+#
+#   helm upgrade --install kubeguard deploy/helm/kubeguard -n agent-gateway \
+#     --set-file agents=policies/agents.yaml -f deploy/helm/values-monitoring.yaml
+otel:
+  endpoint: http://tempo.monitoring.svc:4318
+metrics:
+  enabled: true
+  serviceMonitor: { enabled: true }
+  prometheusRule: { enabled: true }
+grafanaDashboard:
+  enabled: true
+networkPolicy:
+  monitoringNamespace: monitoring

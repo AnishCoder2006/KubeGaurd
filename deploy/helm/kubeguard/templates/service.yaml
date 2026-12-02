@@ -9,6 +9,9 @@ spec:
   ports:
     - { name: mcp, port: {{ .Values.service.port }}, targetPort: mcp, protocol: TCP }
     - { name: approvals, port: {{ .Values.service.approvalPort }}, targetPort: approvals, protocol: TCP }
+    {{- if .Values.metrics.enabled }}
+    - { name: metrics, port: {{ .Values.metrics.port }}, targetPort: metrics, protocol: TCP }
+    {{- end }}
 {{- if .Values.persistence.enabled }}
 ---
 apiVersion: v1

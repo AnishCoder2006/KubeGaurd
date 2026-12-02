@@ -1,0 +1,92 @@
+# kube-prometheus-stack values for KubeGuard (make monitoring). Chart version is pinned in the
+# Makefile (KPS_VERSION). Prometheus Operator, Prometheus, Alertmanager, Grafana, kube-state-metrics
+# and node-exporter, sized for a laptop k3d cluster or a CI kind cluster.
+
+fullnameOverride: kps   # short, stable names: kps-prometheus, kps-alertmanager, kps-grafana, kps-operator
+
+# k3s and kind run etcd, the scheduler, the controller manager and kube-proxy where Prometheus can't
+# scrape them; without this they'd show as down targets and fire alerts.
+kubeEtcd: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeProxy: { enabled: false }
+defaultRules:
+  rules:
+    etcd: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    kubeControllerManager: false
+    kubeProxy: false
+
+prometheus:
+  prometheusSpec:
+    # Pick up every ServiceMonitor and PrometheusRule (the KubeGuard chart's included), not only
+    # those labelled with this release's name.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 2d
+    retentionSize: 2GB
+    resources:
+      requests: { cpu: 100m, memory: 400Mi }
+      limits: { memory: 1Gi }
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 128Mi }
+  # Default config routes everything to a "null" receiver; add Slack/email receivers here.
+
+grafana:
+  # No default password: the chart generates one into the kps-grafana Secret (make grafana prints it).
+  adminPassword: ""
+  defaultDashboardsTimezone: browser
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 384Mi }
+  sidecar:
+    datasources:
+      # Fixed uids: the KubeGuard dashboard refers to them.
+      uid: prometheus
+      alertmanager: { enabled: true, uid: alertmanager }
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider: { foldersFromFilesStructure: true }
+  additionalDataSources:
+    - name: Tempo
+      type: tempo
+      uid: tempo
+      access: proxy
+      url: http://tempo.monitoring.svc:3200   # Tempo 2.x HTTP API (3100 was 1.x)
+      jsonData:
+        serviceMap: { datasourceUid: prometheus }
+        nodeGraph: { enabled: true }
+        search: { hide: false }
+        tracesToMetrics:
+          datasourceUid: prometheus
+          tags: [{ key: service.name, value: service_name }]
+
+kube-state-metrics:
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
+
+prometheus-node-exporter:
+  # Docker Desktop (k3d on Windows/macOS) doesn't share the root mount; node-exporter crash-loops
+  # unless the host root filesystem mount is off. Node CPU/memory metrics still work.
+  hostRootFsMount: { enabled: false }
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits: { memory: 64Mi }
+
+prometheusOperator:
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { memory: 256Mi }

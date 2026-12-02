@@ -13,12 +13,18 @@ IMAGE_LOAD ?= k3d image import $(IMAGE) -c $(CLUSTER)    # CI (kind): kind load 
 CHART = deploy/helm/kubeguard
 HELM_NS = agent-gateway
 LGTM_VERSION ?= latest
+# Monitoring stack (pinned chart versions).
+MON_NS = monitoring
+KPS_VERSION ?= 94.4.0
+TEMPO_VERSION ?= 1.24.4
+PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
 
 # Windows needs .exe on binaries the gateway starts itself (the rug-pull test server).
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 
 .PHONY: cluster cluster-create cluster-setup cluster-config demo-ready cluster-down restricted agent-kubeconfig build run test test-race-docker lint replay audit-verify gateway-off pins rugpull-demo \
-	chart-sync chart-lint image image-load helm-install helm-uninstall replay-incluster audit-incluster netpol-test observe observe-down bench
+	chart-sync chart-lint image image-load helm-install helm-uninstall replay-incluster audit-incluster netpol-test observe observe-down bench \
+	monitoring monitoring-down helm-install-monitored grafana monitoring-check alerts-test
 
 # Laptop: create a k3d cluster, then the same setup CI runs on kind.
 cluster: cluster-create cluster-setup agent-kubeconfig
@@ -87,9 +93,16 @@ rugpull-demo: build
 # The chart bundles reviewed copies of the policies; CI fails if they drift from policies/.
 chart-sync:
 	cp policies/base.yaml policies/tools.yaml policies/tool-pins.json deploy/mcp-server.toml $(CHART)/files/
+	mkdir -p $(CHART)/files/dashboards && cp deploy/observability/dashboards/kubeguard.json $(CHART)/files/dashboards/
 
+# Lints the chart, then renders it with the monitoring integration on (helm lint can't fake the
+# Prometheus Operator CRDs; helm template can, with --api-versions).
 chart-lint: chart-sync
 	helm lint $(CHART) --set-file agents=policies/agents.yaml
+	helm template kubeguard $(CHART) -n $(HELM_NS) --set-file agents=policies/agents.yaml \
+	  -f deploy/helm/values-monitoring.yaml \
+	  --api-versions monitoring.coreos.com/v1/ServiceMonitor --api-versions monitoring.coreos.com/v1/PrometheusRule >/dev/null
+	@echo "chart renders with the monitoring integration"
 
 image:
 	docker build -t $(IMAGE) gateway
@@ -98,10 +111,15 @@ image-load: image
 	$(IMAGE_LOAD)
 
 # Needs make cluster-setup first (agent-sa, its Roles, the admission policy). Uses the local image.
+# The local tag never changes (kubeguard-gateway:dev), so the image ID goes into a pod annotation:
+# a rebuilt image changes the pod template and Helm rolls the Deployment. Without it, an upgrade
+# after a rebuild kept the old pod running the old binary.
 helm-install: chart-sync image-load
 	helm upgrade --install kubeguard $(CHART) -n $(HELM_NS) --wait --timeout 5m \
 	  --set image.repository=$(firstword $(subst :, ,$(IMAGE))) --set image.tag=$(lastword $(subst :, ,$(IMAGE))) \
-	  --set image.pullPolicy=Never --set-file agents=policies/agents.yaml $(HELM_ARGS)
+	  --set image.pullPolicy=Never --set-file agents=policies/agents.yaml \
+	  --set-string "podAnnotations.kubeguard\.io/image-id=$$(docker image inspect -f '{{.Id}}' $(IMAGE) | cut -c8-23)" \
+	  $(HELM_ARGS)
 
 helm-uninstall:
 	helm uninstall kubeguard -n $(HELM_NS)
@@ -119,8 +137,42 @@ audit-incluster: build
 netpol-test:
 	bash ./eval/netpol.sh
 
-# Grafana + Tempo + Prometheus in one container (grafana/otel-lgtm) with the KubeGuard dashboard.
-# Then: OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 make run, and open http://localhost:3000
+# --- monitoring in the cluster: Prometheus, Alertmanager, Grafana (kube-prometheus-stack), Tempo ---
+# Shared platform releases in their own namespace; the KubeGuard chart plugs into them with a
+# ServiceMonitor, a PrometheusRule and a dashboard ConfigMap (deploy/helm/values-monitoring.yaml).
+monitoring:
+	helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update >/dev/null
+	helm repo add grafana https://grafana.github.io/helm-charts --force-update >/dev/null
+	helm repo update prometheus-community grafana >/dev/null
+	helm upgrade --install kps prometheus-community/kube-prometheus-stack --version $(KPS_VERSION) \
+	  -n $(MON_NS) --create-namespace -f deploy/observability/kube-prometheus-stack.yaml --wait --timeout 10m
+	helm upgrade --install tempo grafana/tempo --version $(TEMPO_VERSION) \
+	  -n $(MON_NS) -f deploy/observability/tempo.yaml --wait --timeout 5m
+
+monitoring-down:
+	helm uninstall tempo kps -n $(MON_NS)
+
+# The gateway chart with the monitoring integration on (needs make monitoring first).
+helm-install-monitored:
+	$(MAKE) helm-install HELM_ARGS="-f deploy/helm/values-monitoring.yaml $(HELM_ARGS)"
+
+# Grafana on http://localhost:3000; the admin password is generated at install.
+grafana:
+	@echo "Grafana: http://localhost:3000  user: admin  password: $$(kubectl -n $(MON_NS) get secret kps-grafana -o jsonpath='{.data.admin-password}' | base64 -d)"
+	kubectl -n $(MON_NS) port-forward svc/kps-grafana 3000:80
+
+# After a replay against the monitored gateway: metrics scraped, rules healthy, traces in Tempo,
+# dashboard and datasources in Grafana.
+monitoring-check:
+	$(PYTHON) eval/monitoring_check.py
+
+# promtool unit tests for the chart's alert rules (helm + docker).
+alerts-test:
+	bash ./eval/alerts-test.sh
+
+# Laptop alternative without a cluster: Grafana + Tempo + Prometheus in one container
+# (grafana/otel-lgtm). Then: OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 make run, and open
+# http://localhost:3000 (admin/admin).
 observe:
 	docker run -d --name kubeguard-lgtm -p 3000:3000 -p 4317:4317 -p 4318:4318 \
 	  -v "$(CURDIR)/deploy/observability/dashboards:/otel-lgtm/kubeguard-dashboards:ro" \

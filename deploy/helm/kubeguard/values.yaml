@@ -47,11 +47,38 @@ gateway:
   defaultNamespace: sandbox    # namespace the MCP server uses when a call names none
   extraArgs: []
 
-# OTLP/HTTP endpoint for traces and metrics, e.g. http://lgtm.observability.svc:4318.
-# Empty: telemetry off.
+# Traces: OTLP/HTTP base URL of the trace store, e.g. Tempo: http://tempo.monitoring.svc:4318.
+# With metrics.enabled only traces go there (Prometheus scrapes the metrics); with metrics off,
+# metrics are pushed there too. Empty: no traces.
 otel:
   endpoint: ""
   serviceName: kubeguard-gateway
+
+# Prometheus metrics on their own port (/metrics): decisions, latency histograms, approval wait,
+# quarantined tools, audit write failures, Go runtime and process metrics.
+metrics:
+  enabled: true
+  port: 9464
+  # Needs the Prometheus Operator CRDs (kube-prometheus-stack: make monitoring).
+  serviceMonitor:
+    enabled: false
+    interval: 15s
+    labels: {}
+  # Alerts (Prometheus Operator CRD). Thresholds are per gateway.
+  prometheusRule:
+    enabled: false
+    labels: {}
+    denyRatePerSecond: 1          # sustained denials per second before KubeGuardDenialSpike
+    upstreamErrorRatio: 0.2       # share of forwarded calls failing upstream
+    p99LatencySeconds: 5          # tools/call p99 before KubeGuardSlowCalls
+    approvalWaitP90Seconds: 300   # humans taking too long to approve
+
+# The "KubeGuard gateway" dashboard as a ConfigMap the Grafana sidecar picks up
+# (kube-prometheus-stack watches for the grafana_dashboard label in every namespace).
+grafanaDashboard:
+  enabled: false
+  labels: { grafana_dashboard: "1" }
+  folder: KubeGuard
 
 # The audit log and the approvals database. One writer: the Deployment runs one replica and is
 # replaced with Recreate, never two pods on the same files.
@@ -74,6 +101,8 @@ networkPolicy:
   # Extra peers allowed to reach the approval page (NetworkPolicy "from" entries). Default: none;
   # kubectl port-forward still works because it doesn't pass through pod networking.
   approvalFrom: []
+  # Namespace allowed to scrape the metrics port (where Prometheus runs).
+  monitoringNamespace: monitoring
   egress:
     enabled: true
     # The API server. Behind the kubernetes Service it is 443; after DNAT, 6443 on most clusters.

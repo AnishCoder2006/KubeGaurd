@@ -23,6 +23,14 @@ spec:
           {{- end }}
       ports:
         - { port: mcp, protocol: TCP }
+    {{- if .Values.metrics.enabled }}
+    # Prometheus scrapes the metrics port from the monitoring namespace, and nothing else does.
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace | quote }} }
+      ports:
+        - { port: metrics, protocol: TCP }
+    {{- end }}
     {{- with .Values.networkPolicy.approvalFrom }}
     - from: {{- toYaml . | nindent 8 }}
       ports:
