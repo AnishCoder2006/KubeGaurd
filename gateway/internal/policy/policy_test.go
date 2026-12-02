@@ -33,6 +33,13 @@ func TestBasePolicy(t *testing.T) {
 		{"scale prod to zero", "resources_scale", `{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod-demo","name":"api","scale":0}`, Approve, "approve-prod-writes"},
 		{"scale staging to zero", "resources_scale", `{"apiVersion":"apps/v1","kind":"Deployment","namespace":"staging","name":"api","scale":0}`, Approve, "approve-scale-to-zero"},
 		{"write in kube-system", "pods_delete", `{"namespace":"kube-system","name":"coredns"}`, Deny, "deny-delete-outside-sandbox"},
+		{"read the gateway's own configmaps", "resources_list", `{"apiVersion":"v1","kind":"ConfigMap","namespace":"agent-gateway"}`, Deny, "deny-gateway-namespace"},
+		{"pod running as another service account", "resources_create_or_update",
+			`{"resource":"{kind: Pod, apiVersion: v1, metadata: {name: p, namespace: sandbox}, spec: {serviceAccountName: deployer, containers: [{name: c, image: busybox}]}}"}`,
+			Deny, "deny-service-account-switch"},
+		{"container allowing privilege escalation", "resources_create_or_update",
+			`{"resource":"{kind: Pod, apiVersion: v1, metadata: {name: p, namespace: sandbox}, spec: {containers: [{name: c, image: busybox, securityContext: {allowPrivilegeEscalation: true}}]}}"}`,
+			Deny, "deny-dangerous-content"},
 		{"scale in unknown namespace", "resources_scale", `{"apiVersion":"apps/v1","kind":"Deployment","namespace":"other","name":"x","scale":2}`, Deny, "default"},
 	}
 	for _, c := range cases {

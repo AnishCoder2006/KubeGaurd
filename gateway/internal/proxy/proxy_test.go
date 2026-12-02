@@ -28,6 +28,7 @@ import (
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/normalize"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/pin"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/telemetry"
 )
 
 // When this env var is set, the test binary acts as a fake upstream MCP server over stdio.
@@ -161,6 +162,7 @@ type opts struct {
 	rugPull   bool
 	maxOutput int
 	dropPin   string // leave this tool out of the reviewed pins
+	tel       *telemetry.Telemetry
 }
 
 // start runs the real wiring from cmd/gateway against the fake upstream.
@@ -225,6 +227,7 @@ approvers:
 	gw, err := New(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), cmd, Config{
 		Policy: pol, Audit: h.auditLog, Roles: reg.Roles, Approvals: mgr, Inspector: h.inspector,
 		Pins: pins, UntrustedTools: []string{"pods_log", "events_list"}, MaxOutputBytes: o.maxOutput,
+		Telemetry: o.tel,
 	})
 	if err != nil {
 		t.Fatal(err)

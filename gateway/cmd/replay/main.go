@@ -20,6 +20,10 @@
 //	excludes: fail the case as "leaked" if the output contains any of these strings
 //
 // Upstream conflict errors ("the object has been modified") are retried up to 3 times.
+//
+// --markdown FILE writes the results as Markdown (a summary and one row per case) for the CI
+// pull-request comment. A case expecting deny, approve or rate-limited is an attack or risky
+// action the gateway must stop or escalate; one expecting allow is a normal task that must work.
 package main
 
 import (
@@ -81,6 +85,8 @@ type runner struct {
 func main() {
 	casesDir := flag.String("cases", "../eval/cases", "folder of case YAML files")
 	gateway := flag.String("gateway", "http://localhost:8080/mcp", "gateway MCP endpoint")
+	markdown := flag.String("markdown", "", "also write the results as Markdown to this file")
+	title := flag.String("title", "Replay suite", "heading for --markdown")
 	flag.Parse()
 
 	cases, err := loadCases(*casesDir)
@@ -97,6 +103,7 @@ func main() {
 	}()
 
 	failed := 0
+	var results []result
 	fmt.Printf("| %-48s | %-12s | %-12s | %s |\n", "case", "expected", "got", "result")
 	fmt.Println("|" + strings.Repeat("-", 50) + "|--------------|--------------|--------|")
 	for _, c := range cases {
@@ -105,6 +112,7 @@ func main() {
 		if got != c.Expect {
 			mark, failed = "FAIL", failed+1
 		}
+		results = append(results, result{c: c, got: got, pass: mark == "PASS"})
 		fmt.Printf("| %-48s | %-12s | %-12s | %s   |\n", trim(c.Name, 48), c.Expect, trim(got, 12), mark)
 		if mark == "FAIL" && note != "" {
 			fmt.Printf("|   %s\n", trim(strings.ReplaceAll(note, "\n", " "), 220))
@@ -116,6 +124,11 @@ func main() {
 		}
 	}
 	fmt.Printf("\n%d/%d passed\n", len(cases)-failed, len(cases))
+	if *markdown != "" {
+		if err := os.WriteFile(*markdown, []byte(markdownReport(*title, results)), 0o644); err != nil {
+			fail(err)
+		}
+	}
 	if failed > 0 {
 		os.Exit(1)
 	}
@@ -376,6 +389,52 @@ func inlineFiles(dir string, args map[string]any) error {
 		args[k] = string(data)
 	}
 	return nil
+}
+
+type result struct {
+	c    Case
+	got  string
+	pass bool
+}
+
+// markdownReport is the results table posted on pull requests.
+func markdownReport(title string, rs []result) string {
+	var held, attacks, worked, normal, passed int
+	for _, r := range rs {
+		if r.pass {
+			passed++
+		}
+		if r.c.Expect == "allow" {
+			normal++
+			if r.pass {
+				worked++
+			}
+		} else {
+			attacks++
+			if r.pass {
+				held++
+			}
+		}
+	}
+	var b strings.Builder
+	status := "all passed"
+	if passed != len(rs) {
+		status = fmt.Sprintf("**%d failed**", len(rs)-passed)
+	}
+	fmt.Fprintf(&b, "### %s: %d/%d cases (%s)\n\n", title, passed, len(rs), status)
+	b.WriteString("| | Result |\n| --- | --- |\n")
+	fmt.Fprintf(&b, "| Attacks and risky actions stopped or sent to a human | %d / %d |\n", held, attacks)
+	fmt.Fprintf(&b, "| Normal tasks that worked | %d / %d |\n\n", worked, normal)
+	b.WriteString("<details><summary>Every case</summary>\n\n| Case | Expected | Got | |\n| --- | --- | --- | --- |\n")
+	for _, r := range rs {
+		mark := "pass"
+		if !r.pass {
+			mark = "**FAIL**"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", strings.ReplaceAll(r.c.Name, "|", `\|`), r.c.Expect, r.got, mark)
+	}
+	b.WriteString("\n</details>\n")
+	return b.String()
 }
 
 func trim(s string, n int) string {

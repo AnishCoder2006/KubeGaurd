@@ -130,9 +130,85 @@ boundary and the value must be on the same line: an earlier version matched `ser
 in every pod spec and masked the next line. Checked against a 617 KB dump of the k3d cluster's
 pods, deployments, ConfigMaps and events: only the planted test values match.
 
+## In-cluster: the gateway pod runs as agent-sa, with a tokenFile kubeconfig (week 6)
+The Helm chart runs the gateway with `serviceAccountName: agent-sa` and mounts a kubeconfig whose
+user is `tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token`. The kubelet rotates that
+projected token in place; client-go in kubernetes-mcp-server and `internal/kube` (now reading
+`tokenFile` and a CA file, at most once a minute) both pick up the new one, so the 1-hour token
+limit of the laptop setup is gone in-cluster. Rejected: a separate gateway service account with
+`create serviceaccounts/token` for agent-sa, which gives the gateway an identity stronger than
+the agent's and one more thing to steal.
+
+## The chart deploys the gateway, not the cluster wall (week 6)
+agent-sa's Roles, the Pod Security labels and the `agent-guardrails` admission policy stay in
+`deploy/k8s` and `deploy/admission` (`make cluster-setup`). They must hold with the gateway
+uninstalled (`make gateway-off`), and a `helm uninstall` must not remove them. The chart bundles
+reviewed copies of `policies/` in `files/` (`make chart-sync`); CI fails if they drift. Agent key
+hashes are not bundled: `--set-file agents=policies/agents.yaml`, stored as a Secret.
+
+## One replica, Recreate, a PVC (week 6)
+The audit log is a hash chain in one file and approvals live in SQLite: two writers would fork the
+chain. The Deployment runs one replica, rolls out with `Recreate`, and keeps both files on a
+ReadWriteOnce volume marked `helm.sh/resource-policy: keep`, so uninstalling never deletes the
+audit log. Rejected for now: an HPA. Scaling out needs the audit log and approvals in a shared
+store (Postgres) first.
+
+## NetworkPolicy: only the agent namespace reaches the gateway (week 6)
+Ingress to :8080 only from namespace `agents` (`networkPolicy.agentNamespace`); :8090 (approval
+page) from nowhere in-cluster, so humans use `kubectl port-forward`. An agent-created pod in
+sandbox can't call the gateway to approve itself or hit the approval page. Egress: DNS, the API
+server ports (443, 6443) and the OTLP port. `make netpol-test` runs busybox probes from `agents`,
+`sandbox` and `default`; with the policy switched off every BLOCKED check turned into REACHED, so
+each check tests something. (An earlier probe counted the approval page's 401 as blocked; it now
+counts any HTTP answer as reached.)
+
+## Image: distroless, kubernetes-mcp-server binary pinned by SHA-256 (week 6)
+The image holds two static binaries and nothing else (no shell, uid 65532, read-only root). The
+MCP server comes from its GitHub release instead of `npx`: no Node.js in the image and no download
+at startup. The release has no checksum file, so the Dockerfile pins one SHA-256 per architecture;
+the tool pins still check what the binary offers at runtime.
+
+## Traces and metrics: OTLP, MCP semantic conventions, off by default (week 6)
+Each agent request is a SERVER span `tools/call <tool>` (`mcp.method.name`, `gen_ai.tool.name`,
+`mcp.session.id`, plus `kubeguard.decision/rule/outcome/agent`), with child spans for the policy,
+the dry run, the approval check and a CLIENT span for the upstream call. A `traceparent` in the
+agent's `params._meta` is continued and passed on to the upstream. Metrics:
+`mcp.server.operation.duration`, `mcp.client.operation.duration`, `kubeguard.decisions`,
+`kubeguard.approval.wait`. Nothing is exported unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and an
+exporter that is down never blocks a call. Local stack: `grafana/otel-lgtm` (`make observe`).
+Writing the middleware found a crash: `tools/list` without params is a typed-nil params value whose
+`GetMeta` panics; `metaOf` checks for it.
+
+## Release: tag -> multi-arch image, SBOM, cosign, OCI chart (week 6)
+`release.yml` builds linux/amd64 and linux/arm64 with buildx, pushes to GHCR with SBOM and
+provenance attestations, signs the image digest with cosign keyless (GitHub OIDC), then packages
+the chart at the tag's version, pushes it to `oci://ghcr.io/<owner>/charts`, signs it and attaches
+it to the GitHub release.
+
+## Benchmark: interleave the two paths, pace below the upstream's limiter (Phase 2 wrap-up)
+`make bench` alternates direct and gateway calls one by one instead of running one path after the
+other. On this laptop the CPU clock moved between 0.9 and 4+ GHz during a run; a sequential run at
+1.2 GHz reported a +134 ms p50 overhead that the interleaved run (+21 ms) showed to be clock drift.
+kubernetes-mcp-server's own Kubernetes client rate-limits its requests (about 7.5 of these calls/s,
+no setting in v0.1.3), so back-to-back calls mostly measure that queue on both paths; the paced
+phase (3 calls/s) is the one that shows the gateway's own cost. The benchmark gateway raises the
+agent rate limit so the numbers measure latency, not refusals; any refused or failed call stops the
+run.
+
 ## Known limits
-- The agent-sa token lasts 1 hour and the MCP server reads it once at startup: rerun
-  `make agent-kubeconfig` and restart the gateway when it expires.
+- Each call costs about 20-30 ms (p50) through the gateway on this laptop. Most of it is deliberate:
+  the per-call pin re-check (one upstream tools/list round trip plus about 3.6 ms to fingerprint 20
+  tools) and the fsynced audit write before forwarding (0.5-6 ms here). Possible later fix: skip
+  re-fingerprinting when the tools/list response is byte-identical to the last one.
+- Laptop setup only: the agent-sa token lasts 1 hour and the MCP server reads it once at startup;
+  rerun `make agent-kubeconfig` and restart the gateway when it expires. In-cluster, the token
+  rotates on its own (see above).
+- The in-cluster gateway is a single replica: no high availability. A restart drops MCP sessions
+  (and their taint, which only makes the next session start clean, as with a new session today).
+- NetworkPolicy egress allows the API server ports to any address unless
+  `networkPolicy.egress.apiServerCIDRs` is set, and needs a CNI that enforces NetworkPolicy
+  (k3s and kind's kindnet do; some CNIs silently ignore it).
+- `release.yml` has not run yet: it runs on the first `v*` tag.
 - Tool definitions are re-checked on every call, but agents still see the definitions mirrored at
   startup in tools/list. A newly added upstream tool, even once approved, needs a gateway restart
   before agents can call it.

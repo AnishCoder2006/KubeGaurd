@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -26,7 +27,11 @@ import (
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/pin"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/proxy"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/telemetry"
 )
+
+// version is set at build time (-ldflags "-X main.version=v0.6.0"); the release image does this.
+var version = "dev"
 
 func main() {
 	listen := flag.String("listen", ":8080", "address for agents")
@@ -45,12 +50,26 @@ func main() {
 	toolsPath := flag.String("tools", "policies/tools.yaml", "which tools return untrusted output")
 	maxOutput := flag.Int("max-output", 128<<10, "bytes of tool output one call may return")
 	upstreamCmd := flag.String("upstream-cmd", "", "run this MCP server instead of kubernetes-mcp-server (tests, e.g. the rug-pull server)")
+	upstreamBin := flag.String("upstream-bin", "", "run this kubernetes-mcp-server binary (the container image ships one) instead of npx; must be --upstream-version")
 	writePins := flag.String("write-pins", "", "write the upstream's current tool fingerprints to this file and exit")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// SIGTERM is how Kubernetes stops the pod.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	tel, err := telemetry.Setup(ctx, version)
+	if err != nil {
+		fatal(log, "telemetry", err)
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := tel.Shutdown(sctx); err != nil {
+			log.Error("flush telemetry", "err", err)
+		}
+	}()
 
 	// Fail closed: if any of these can't be loaded, the gateway does not start.
 	pol, err := policy.Load(*policyPath)
@@ -73,6 +92,9 @@ func main() {
 	// --config verified for v0.1.3. Re-check with --help and refresh docs/tools-snapshot.json when bumping.
 	cmd := exec.Command("npx", "-y", "kubernetes-mcp-server@"+*upstreamVer, "--config", *upstreamConfig)
 	serverName, serverVersion := "kubernetes-mcp-server", *upstreamVer
+	if *upstreamBin != "" {
+		cmd = exec.Command(*upstreamBin, "--config", *upstreamConfig)
+	}
 	if *upstreamCmd != "" {
 		f := strings.Fields(*upstreamCmd)
 		cmd = exec.Command(f[0], f[1:]...)
@@ -131,6 +153,7 @@ func main() {
 		Approvals: approvals, Inspector: &dryrun.Inspector{Kube: kc},
 		RatePerSecond: *ratePerSec, Burst: *burst,
 		Pins: pins, UntrustedTools: toolsCfg.Untrusted, MaxOutputBytes: *maxOutput,
+		Telemetry: tel,
 	})
 	if err != nil {
 		fatal(log, "start gateway", err) // no upstream, no gateway
@@ -171,7 +194,8 @@ func main() {
 			stop() // no approval page, no gateway
 		}
 	}()
-	log.Info("gateway listening", "addr", *listen, "agents", len(reg.Agents), "policy_version", pol.Version)
+	log.Info("gateway listening", "addr", *listen, "agents", len(reg.Agents), "policy_version", pol.Version,
+		"version", version, "telemetry", telemetry.Enabled())
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Error("server", "err", err)
 	}
