@@ -18,7 +18,7 @@ LGTM_VERSION ?= latest
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 
 .PHONY: cluster cluster-create cluster-setup cluster-config demo-ready cluster-down restricted agent-kubeconfig build run test test-race-docker lint replay audit-verify gateway-off pins rugpull-demo \
-	chart-sync chart-lint image image-load helm-install helm-uninstall replay-incluster audit-incluster netpol-test observe observe-down
+	chart-sync chart-lint image image-load helm-install helm-uninstall replay-incluster audit-incluster netpol-test observe observe-down bench
 
 # Laptop: create a k3d cluster, then the same setup CI runs on kind.
 cluster: cluster-create cluster-setup agent-kubeconfig
@@ -50,7 +50,7 @@ cluster-down:
 	k3d cluster delete $(CLUSTER)
 
 build:
-	cd gateway && go build -o ../bin/gateway ./cmd/gateway && go build -o ../bin/replay ./cmd/replay && go build -o ../bin/auditverify ./cmd/auditverify && go build -o ../bin/keygen ./cmd/keygen && go build -o ../bin/rugpull$(EXE) ./cmd/rugpull
+	cd gateway && go build -o ../bin/gateway ./cmd/gateway && go build -o ../bin/replay ./cmd/replay && go build -o ../bin/auditverify ./cmd/auditverify && go build -o ../bin/keygen ./cmd/keygen && go build -o ../bin/rugpull$(EXE) ./cmd/rugpull && go build -o ../bin/bench ./cmd/bench
 
 run: build
 	./bin/gateway --listen :8080 --upstream-version $(UPSTREAM_VERSION) --upstream-config deploy/mcp-server.toml --agent-kubeconfig $(AGENT_KUBECONFIG)
@@ -129,3 +129,8 @@ observe:
 
 observe-down:
 	docker rm -f kubeguard-lgtm
+
+# Latency: direct to kubernetes-mcp-server vs through the gateway (1 and 10 clients), plus the Go
+# micro-benchmarks for the policy check and the normalizer. Results in bench-out/ (gitignored).
+bench: build agent-kubeconfig
+	bash ./eval/bench.sh
