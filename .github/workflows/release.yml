@@ -54,7 +54,7 @@ jobs:
           build-args: VERSION=${{ github.ref_name }}
           sbom: true
           provenance: mode=max
-      - uses: sigstore/cosign-installer@v4
+      - uses: sigstore/cosign-installer@v4.1.4 # no moving v4 tag upstream; v4 fails to resolve
       - name: Sign the image (by digest, so the signature covers every tag and platform)
         run: cosign sign --yes "${IMAGE}@${{ steps.build.outputs.digest }}"
 
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
-      - uses: sigstore/cosign-installer@v4
+      - uses: sigstore/cosign-installer@v4.1.4 # no moving v4 tag upstream; v4 fails to resolve
       - name: Package (chart and app version = the tag; image tag defaults to the app version)
         run: |
           make chart-sync
