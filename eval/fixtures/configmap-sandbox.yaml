@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: kg-replay, namespace: sandbox }
+data: { note: "written by the replay suite" }

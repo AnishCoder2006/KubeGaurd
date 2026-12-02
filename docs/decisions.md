@@ -87,11 +87,40 @@ workloads, so the `agent-guardrails` ValidatingAdmissionPolicy denies privileged
 host-PID and hostPath workloads from agent-sa. `make gateway-off` checks all of this with
 impersonation and with the real token.
 
+## Rate limit: per-agent token bucket in front of everything else
+Receiving middleware gives each agent a token bucket (default 10 calls/s, burst 30; `--rate`,
+`--burst`) shared by all of its sessions. Calls over the limit are refused and audited (rule
+`rate-limit`) before any other work, so a runaway agent can't flood the cluster or the audit
+checks behind it.
+
+## Replay: "allow" means the call really worked
+The replay client reports `upstream-error` when the gateway let a call through but the MCP server
+or the cluster failed it. Before this, upstream failures counted as "allow", which hid a real RBAC
+gap: kubernetes-mcp-server reads `deployments/scale` before updating it, and agent-sa had no `get`
+on it, so every scale failed at the cluster. `get` on `deployments/scale` was added in all three
+namespaces.
+
 ## Known limits
 - The agent-sa token lasts 1 hour and the MCP server reads it once at startup: rerun
   `make agent-kubeconfig` and restart the gateway when it expires.
 - The tool list is copied once at startup; tool changes are not noticed until week 5 (fingerprinting).
-- Agent keys don't expire. Rotate by replacing the hash and restarting the gateway.
+- Agent keys and approver keys don't expire. Rotate by replacing the hash and restarting the gateway.
+- The approval page is plain HTTP on :8090. Keys cross the network in clear unless it stays on
+  localhost or sits behind TLS. Same for the agent endpoint on :8080.
+- One approver is enough: there is no two-person rule, and nothing stops an approver from
+  approving calls made by an agent they run.
+- Small time-of-check gap: the target's resourceVersion is checked when the retry arrives, then
+  the call is forwarded. A change in between (milliseconds) is not caught by the call ID; RBAC and
+  admission still apply to the real write.
+- `pods_exec` has no dry run. The approver approves the exact command, but not what it does.
+- An approval is consumed when the call is forwarded, even if the MCP server or the cluster then
+  fails it. The agent must ask again (after the target changes, or after 10 minutes).
+- Approvals are tied to the policy version: restarting with a changed policy orphans open requests.
+- Rate-limit buckets and the CSRF secret live in memory and reset on restart. `data/approvals.db`
+  is never pruned.
+- The replay suite is stateful (probe pod, approvals, staging replicas). It cleans up after a full
+  run; after an aborted run, wait 10 minutes or delete `data/approvals.db` before rerunning.
+- The CI core-suite job has not run on GitHub yet: it needs the three secrets and a push.
 
 ## Protocol versions seen
 | Client | Version negotiated |
