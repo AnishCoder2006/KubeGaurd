@@ -134,3 +134,24 @@ Found and fixed while wiring it up: Tempo 2.x serves its API on 3200, not 3100 (
 check failed until the datasource was fixed); a rebuilt `:dev` image didn't roll the pod (now an
 image-ID annotation does); an approval request nobody decided made the next identical call fail
 once (now replaced by a fresh request).
+
+## Approver console and the v0.3.0 checks (2026-12-02)
+k3d (k3s v1.35.5), `make up`: the monitoring stack, the gateway and the console from locally built
+images (helm revision 10), then every check against that one deployment.
+
+| Check | Result |
+| --- | --- |
+| Replay suite against the in-cluster gateway | 54/54 |
+| NetworkPolicy, now with the console: agents reach :8080; sandbox and default don't; agents don't reach :8090; only console pods reach :8090; agents and sandbox don't reach the console | 8/8 |
+| `make monitoring-check` | 15/15 |
+| `make console-e2e` (Playwright, Chromium): landing page to sign-in; session, agent-key refusal and CSP; a tainted session's ConfigMap write held, seen live, approved in the browser, retried once and seen live, the same call needing a new approval, history "used", chain verified; tool pins and the audit filter | 4/4 |
+| In-cluster audit log after all runs | 1358 lines, chain intact |
+| `go test ./... -race` (Linux container) | 10 packages pass |
+| golangci-lint, `make chart-lint` (with and without the console), `make alerts-test` | clean / clean / 8 rules pass |
+| Console `npm run lint`, `typecheck`, `build` | clean |
+
+Found while wiring it up: Playwright matched a live row on the rule as displayed, which broke
+when the table started showing "approval used" on its own line; rows now carry `data-rule` and
+the test matches that. Motion's exit animations add a `<style>` element the CSP blocked until it
+got the request's nonce. The details drawer opened inside the page while an entrance animation
+held a transform on its ancestor; it now renders in a portal.
