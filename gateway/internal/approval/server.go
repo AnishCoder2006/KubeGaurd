@@ -80,7 +80,10 @@ func (s *Server) requireApprover(next http.Handler) http.Handler {
 	})
 }
 
-func approverFrom(r *http.Request) string { name, _ := r.Context().Value(ctxKey{}).(string); return name }
+func approverFrom(r *http.Request) string {
+	name, _ := r.Context().Value(ctxKey{}).(string)
+	return name
+}
 
 func (s *Server) csrf(approver, id string) string {
 	mac := hmac.New(sha256.New, s.secret)
