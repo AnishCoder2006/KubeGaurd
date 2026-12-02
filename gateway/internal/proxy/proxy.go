@@ -126,6 +126,9 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 	if g.tel == nil {
 		g.tel = telemetry.Noop()
 	}
+	if err := g.tel.WatchQuarantine(func() int { return len(cfg.Pins.Quarantined()) }); err != nil {
+		return nil, fmt.Errorf("quarantine gauge: %w", err)
+	}
 	for _, t := range cfg.UntrustedTools {
 		g.untrusted[t] = true
 	}
@@ -266,6 +269,7 @@ func (g *Gateway) refuseUnlisted(exposed, inRoleNotOffered []string) mcp.Middlew
 func (g *Gateway) record(e audit.Entry) {
 	if err := g.audit.Append(e); err != nil {
 		g.log.Error("audit append failed", "tool", e.Tool, "err", err)
+		g.tel.AuditError(context.Background())
 	}
 }
 
@@ -289,6 +293,7 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 			entry.Decision, entry.Rule, entry.Outcome = string(decision), rule, outcome
 			if err := g.audit.Append(entry); err != nil {
 				g.log.Error("audit append failed", "tool", name, "err", err)
+				g.tel.AuditError(ctx)
 			}
 			g.log.Info("tools/call", "agent", agent, "tool", name, "decision", decision, "rule", rule,
 				"outcome", outcome, "ms", time.Since(start).Milliseconds())
@@ -403,6 +408,8 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 		entry.Decision, entry.Rule, entry.Outcome = string(decision), rule, "forwarded"
 		if err := g.audit.Append(entry); err != nil {
 			g.log.Error("audit append failed; refusing allowed call", "tool", name, "err", err)
+			g.tel.AuditError(ctx)
+			telemetry.Note(ctx, string(policy.Deny), "audit-unavailable", "denied")
 			return Denied("audit log unavailable"), nil
 		}
 
@@ -429,6 +436,7 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 			entry.Outcome = outcome
 			if aerr := g.audit.Append(entry); aerr != nil {
 				g.log.Error("audit append failed", "tool", name, "err", aerr)
+				g.tel.AuditError(ctx)
 			}
 		}
 		g.log.Info("tools/call", "agent", agent, "tool", name, "decision", decision, "rule", rule,
