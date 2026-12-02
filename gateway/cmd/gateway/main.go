@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -45,11 +46,13 @@ func main() {
 	toolsPath := flag.String("tools", "policies/tools.yaml", "which tools return untrusted output")
 	maxOutput := flag.Int("max-output", 128<<10, "bytes of tool output one call may return")
 	upstreamCmd := flag.String("upstream-cmd", "", "run this MCP server instead of kubernetes-mcp-server (tests, e.g. the rug-pull server)")
+	upstreamBin := flag.String("upstream-bin", "", "run this kubernetes-mcp-server binary (the container image ships one) instead of npx; must be --upstream-version")
 	writePins := flag.String("write-pins", "", "write the upstream's current tool fingerprints to this file and exit")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// SIGTERM is how Kubernetes stops the pod.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	// Fail closed: if any of these can't be loaded, the gateway does not start.
@@ -73,6 +76,9 @@ func main() {
 	// --config verified for v0.1.3. Re-check with --help and refresh docs/tools-snapshot.json when bumping.
 	cmd := exec.Command("npx", "-y", "kubernetes-mcp-server@"+*upstreamVer, "--config", *upstreamConfig)
 	serverName, serverVersion := "kubernetes-mcp-server", *upstreamVer
+	if *upstreamBin != "" {
+		cmd = exec.Command(*upstreamBin, "--config", *upstreamConfig)
+	}
 	if *upstreamCmd != "" {
 		f := strings.Fields(*upstreamCmd)
 		cmd = exec.Command(f[0], f[1:]...)

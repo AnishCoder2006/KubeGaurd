@@ -23,10 +23,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Client talks to one API server with one bearer token.
+// Client talks to one API server with one bearer token (fixed, or re-read from a token file).
 type Client struct {
 	server    string
-	token     string
+	token     func() (string, error)
 	namespace string // default namespace from the kubeconfig context
 	hc        *http.Client
 
@@ -62,12 +62,43 @@ func New(server, token, namespace string, hc *http.Client) *Client {
 	if namespace == "" {
 		namespace = "default"
 	}
-	return &Client{server: strings.TrimSuffix(server, "/"), token: token, namespace: namespace, hc: hc,
-		discovery: map[string][]resource{}}
+	return &Client{server: strings.TrimSuffix(server, "/"), token: func() (string, error) { return token, nil },
+		namespace: namespace, hc: hc, discovery: map[string][]resource{}}
 }
 
-// FromKubeconfig loads the current context of a token-based kubeconfig (as written by
-// deploy/scripts/agent-kubeconfig.sh). Client certificates and insecure TLS are refused.
+// tokenRefresh is how long a token read from a file is reused (a variable for tests).
+var tokenRefresh = time.Minute
+
+// tokenFile re-reads a token file at most once per tokenRefresh. In a pod the kubelet rotates the
+// projected service-account token in place, so the file is the only current copy.
+func tokenFile(path string) func() (string, error) {
+	var (
+		mu     sync.Mutex
+		cached string
+		readAt time.Time
+	)
+	return func() (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if cached != "" && time.Since(readAt) < tokenRefresh {
+			return cached, nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("token file: %w", err)
+		}
+		t := strings.TrimSpace(string(b))
+		if t == "" {
+			return "", errors.New("token file is empty")
+		}
+		cached, readAt = t, time.Now()
+		return cached, nil
+	}
+}
+
+// FromKubeconfig loads the current context of a token-based kubeconfig: either a fixed token
+// and inline CA (deploy/scripts/agent-kubeconfig.sh) or a tokenFile and CA file (the in-cluster
+// kubeconfig the Helm chart mounts). Client certificates and insecure TLS are refused.
 func FromKubeconfig(path string) (*Client, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -86,13 +117,15 @@ func FromKubeconfig(path string) (*Client, error) {
 			Cluster struct {
 				Server   string `yaml:"server"`
 				CAData   string `yaml:"certificate-authority-data"`
+				CAFile   string `yaml:"certificate-authority"`
 				Insecure bool   `yaml:"insecure-skip-tls-verify"`
 			} `yaml:"cluster"`
 		} `yaml:"clusters"`
 		Users []struct {
 			Name string `yaml:"name"`
 			User struct {
-				Token string `yaml:"token"`
+				Token     string `yaml:"token"`
+				TokenFile string `yaml:"tokenFile"`
 			} `yaml:"user"`
 		} `yaml:"users"`
 	}
@@ -108,26 +141,30 @@ func FromKubeconfig(path string) (*Client, error) {
 	if cluster == "" {
 		return nil, fmt.Errorf("kubeconfig: current context %q not found", kc.CurrentContext)
 	}
-	var server, caData, token string
+	var server, caData, caFile, token, tokFile string
 	for _, c := range kc.Clusters {
 		if c.Name == cluster {
 			if c.Cluster.Insecure {
 				return nil, errors.New("kubeconfig: insecure-skip-tls-verify is not allowed")
 			}
-			server, caData = c.Cluster.Server, c.Cluster.CAData
+			server, caData, caFile = c.Cluster.Server, c.Cluster.CAData, c.Cluster.CAFile
 		}
 	}
 	for _, u := range kc.Users {
 		if u.Name == user {
-			token = u.User.Token
+			token, tokFile = u.User.Token, u.User.TokenFile
 		}
 	}
-	if server == "" || token == "" || caData == "" {
-		return nil, errors.New("kubeconfig: need a server, certificate-authority-data and a token")
+	if server == "" || (token == "" && tokFile == "") || (caData == "" && caFile == "") {
+		return nil, errors.New("kubeconfig: need a server, a CA (certificate-authority-data or certificate-authority) and a token or tokenFile")
 	}
-	ca, err := base64.StdEncoding.DecodeString(caData)
-	if err != nil {
-		return nil, fmt.Errorf("kubeconfig: certificate-authority-data: %w", err)
+	var ca []byte
+	if caData != "" {
+		if ca, err = base64.StdEncoding.DecodeString(caData); err != nil {
+			return nil, fmt.Errorf("kubeconfig: certificate-authority-data: %w", err)
+		}
+	} else if ca, err = os.ReadFile(caFile); err != nil {
+		return nil, fmt.Errorf("kubeconfig: certificate-authority: %w", err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(ca) {
@@ -137,7 +174,14 @@ func FromKubeconfig(path string) (*Client, error) {
 		Timeout:   15 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
 	}
-	return New(server, token, ns, hc), nil
+	c := New(server, token, ns, hc)
+	if token == "" {
+		c.token = tokenFile(tokFile)
+		if _, err := c.token(); err != nil { // fail at startup, not on the first call
+			return nil, fmt.Errorf("kubeconfig: %w", err)
+		}
+	}
+	return c, nil
 }
 
 // DefaultNamespace is the namespace the MCP server uses when a call doesn't name one.
@@ -153,7 +197,11 @@ func (c *Client) Do(ctx context.Context, method, path, contentType string, body 
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	token, err := c.token()
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)

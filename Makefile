@@ -7,10 +7,18 @@ NAMESPACES = sandbox staging prod-demo
 -include .env
 export KUBEGUARD_AGENT_KEY KUBEGUARD_VIEWER_KEY KUBEGUARD_APPROVER_KEY
 
+# Week 6: in-cluster gateway.
+IMAGE ?= kubeguard-gateway:dev
+IMAGE_LOAD ?= k3d image import $(IMAGE) -c $(CLUSTER)    # CI (kind): kind load docker-image $(IMAGE) --name kubeguard
+CHART = deploy/helm/kubeguard
+HELM_NS = agent-gateway
+LGTM_VERSION ?= latest
+
 # Windows needs .exe on binaries the gateway starts itself (the rug-pull test server).
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 
-.PHONY: cluster cluster-create cluster-setup cluster-config demo-ready cluster-down restricted agent-kubeconfig build run test test-race-docker lint replay audit-verify gateway-off pins rugpull-demo
+.PHONY: cluster cluster-create cluster-setup cluster-config demo-ready cluster-down restricted agent-kubeconfig build run test test-race-docker lint replay audit-verify gateway-off pins rugpull-demo \
+	chart-sync chart-lint image image-load helm-install helm-uninstall replay-incluster audit-incluster netpol-test observe observe-down
 
 # Laptop: create a k3d cluster, then the same setup CI runs on kind.
 cluster: cluster-create cluster-setup agent-kubeconfig
@@ -73,3 +81,51 @@ pins: build
 # Week 5 "done when": the gateway blocks a tool that changes mid-run (the rug-pull test server).
 rugpull-demo: build
 	EXE=$(EXE) AGENT_KUBECONFIG=$(AGENT_KUBECONFIG) bash ./eval/rugpull/demo.sh
+
+# --- week 6: Helm chart, in-cluster gateway, NetworkPolicy, traces -------------------------------
+
+# The chart bundles reviewed copies of the policies; CI fails if they drift from policies/.
+chart-sync:
+	cp policies/base.yaml policies/tools.yaml policies/tool-pins.json deploy/mcp-server.toml $(CHART)/files/
+
+chart-lint: chart-sync
+	helm lint $(CHART) --set-file agents=policies/agents.yaml
+
+image:
+	docker build -t $(IMAGE) gateway
+
+image-load: image
+	$(IMAGE_LOAD)
+
+# Needs make cluster-setup first (agent-sa, its Roles, the admission policy). Uses the local image.
+helm-install: chart-sync image-load
+	helm upgrade --install kubeguard $(CHART) -n $(HELM_NS) --wait --timeout 5m \
+	  --set image.repository=$(firstword $(subst :, ,$(IMAGE))) --set image.tag=$(lastword $(subst :, ,$(IMAGE))) \
+	  --set image.pullPolicy=Never --set-file agents=policies/agents.yaml $(HELM_ARGS)
+
+helm-uninstall:
+	helm uninstall kubeguard -n $(HELM_NS)
+
+# The replay suite against the in-cluster gateway, through a port-forward (stop make run first:
+# it needs ports 8080 and 8090). Writes results.md, the table CI posts on pull requests.
+replay-incluster: build
+	bash ./eval/incluster.sh
+
+# Copy the in-cluster audit log out (helper pod on the same volume) and verify its hash chain.
+audit-incluster: build
+	bash ./eval/incluster-audit.sh
+
+# Only the agent namespace may reach the gateway: a pod there gets through, one in sandbox doesn't.
+netpol-test:
+	bash ./eval/netpol.sh
+
+# Grafana + Tempo + Prometheus in one container (grafana/otel-lgtm) with the KubeGuard dashboard.
+# Then: OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 make run, and open http://localhost:3000
+observe:
+	docker run -d --name kubeguard-lgtm -p 3000:3000 -p 4317:4317 -p 4318:4318 \
+	  -v "$(CURDIR)/deploy/observability/dashboards:/otel-lgtm/kubeguard-dashboards:ro" \
+	  -v "$(CURDIR)/deploy/observability/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/kubeguard.yaml:ro" \
+	  grafana/otel-lgtm:$(LGTM_VERSION)
+
+observe-down:
+	docker rm -f kubeguard-lgtm
