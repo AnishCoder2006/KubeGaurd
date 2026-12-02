@@ -74,9 +74,18 @@ up = wait_for("the gateway target", lambda: [r for r in prom(f"up{{{sel}}}") if 
 check("Prometheus scrapes the gateway (ServiceMonitor, NetworkPolicy allows monitoring)", bool(up),
       f"up{{{sel}}} == 1" if up else "target missing or down")
 
-decisions = wait_for("decision metrics",
-                     lambda: prom(f"sum by (kubeguard_decision) (kubeguard_decisions_total{{{sel}}})"))
-seen = {r["metric"].get("kubeguard_decision"): float(r["value"][1]) for r in decisions or []}
+# Wait until all three kinds are scraped: right after the replay, the newest decisions (the
+# approvals come last) may not have been scraped yet.
+def decision_counts():
+    rows = prom(f"sum by (kubeguard_decision) (kubeguard_decisions_total{{{sel}}})")
+    got = {r["metric"].get("kubeguard_decision"): float(r["value"][1]) for r in rows}
+    return got if {"allow", "deny", "approve"} <= set(got) else None
+
+
+seen = wait_for("decision metrics for allow, deny and approve", decision_counts) or {}
+if not seen:  # report what there is
+    seen = {r["metric"].get("kubeguard_decision"): float(r["value"][1])
+            for r in prom(f"sum by (kubeguard_decision) (kubeguard_decisions_total{{{sel}}})")}
 check("Decisions recorded for allow, deny and approve", {"allow", "deny", "approve"} <= set(seen),
       ", ".join(f"{k}={v:.0f}" for k, v in sorted(seen.items())))
 
