@@ -16,12 +16,16 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
@@ -31,6 +35,7 @@ import (
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/normalize"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/pin"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/telemetry"
 )
 
 // Inspection is what the gateway learned about a call's targets before running it.
@@ -61,6 +66,8 @@ type Config struct {
 	UntrustedTools []string
 	// MaxOutputBytes caps the text one call returns to the agent. Zero means 128 KiB.
 	MaxOutputBytes int
+	// Telemetry receives spans and metrics. Optional: nil records nothing.
+	Telemetry *telemetry.Telemetry
 }
 
 type Gateway struct {
@@ -86,6 +93,8 @@ type Gateway struct {
 	maxOutput   int
 	taintMu     sync.Mutex
 	tainted     map[string]time.Time // MCP session ID -> when it was tainted
+
+	tel *telemetry.Telemetry
 }
 
 // New starts the upstream MCP server as a stdio child process and mirrors its tools,
@@ -112,6 +121,10 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 		untrusted:   map[string]bool{},
 		maxOutput:   cfg.MaxOutputBytes,
 		tainted:     map[string]time.Time{},
+		tel:         cfg.Telemetry,
+	}
+	if g.tel == nil {
+		g.tel = telemetry.Noop()
 	}
 	for _, t := range cfg.UntrustedTools {
 		g.untrusted[t] = true
@@ -167,7 +180,7 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 			s.AddTool(t, g.handle(name))
 			exposed = append(exposed, name)
 		}
-		s.AddReceivingMiddleware(g.rateLimit, g.refuseUnlisted(exposed, missing))
+		s.AddReceivingMiddleware(g.traceRequests, g.rateLimit, g.refuseUnlisted(exposed, missing))
 		g.servers[role] = s
 		log.Info("role tools", "role", role, "exposed", len(exposed), "not_offered_by_upstream", missing)
 	}
@@ -208,6 +221,7 @@ func (g *Gateway) rateLimit(next mcp.MethodHandler) mcp.MethodHandler {
 			Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: agent, Tool: tool,
 			PolicyVersion: g.policy.Version, Decision: string(policy.Deny), Rule: "rate-limit", Outcome: "denied",
 		})
+		telemetry.Note(ctx, string(policy.Deny), "rate-limit", "denied")
 		return Denied(fmt.Sprintf("rate limited (%.0f calls/s, burst %d per agent); slow down and retry", float64(g.rate), g.burst)), nil
 	}
 }
@@ -242,6 +256,7 @@ func (g *Gateway) refuseUnlisted(exposed, inRoleNotOffered []string) mcp.Middlew
 				PolicyVersion: g.policy.Version, Decision: string(policy.Deny), Rule: rule, Outcome: "denied",
 			})
 			g.log.Info("tools/call", "agent", agent, "tool", tool, "decision", policy.Deny, "rule", rule, "outcome", "denied")
+			telemetry.Note(ctx, string(policy.Deny), rule, "denied")
 			return Denied(reason), nil
 		}
 	}
@@ -277,8 +292,10 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 			}
 			g.log.Info("tools/call", "agent", agent, "tool", name, "decision", decision, "rule", rule,
 				"outcome", outcome, "ms", time.Since(start).Milliseconds())
+			telemetry.Note(ctx, string(decision), rule, outcome)
 			return res, nil
 		}
+		telemetry.NoteAgent(ctx, agent, role)
 
 		if agent == "" {
 			return refuse(policy.Deny, "no-identity", "denied", Denied("no agent identity"))
@@ -317,9 +334,12 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 		}
 		entry.Requests = reqs
 
+		_, policySpan := g.tel.Tracer.Start(ctx, "kubeguard.policy")
 		decision, rule := g.policy.Decide(reqs, map[string]any{
 			"agent": agent, "role": role, "id": sessionID, "tainted": g.isTainted(sessionID),
 		})
+		policySpan.SetAttributes(telemetry.Decision.String(string(decision)), telemetry.Rule.String(rule))
+		policySpan.End()
 		switch decision {
 		case policy.Deny:
 			return refuse(decision, rule, "denied", Denied("rule "+rule))
@@ -332,7 +352,14 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 		// would refuse it, deny now with Kubernetes' reason rather than forwarding or asking a human.
 		var insp Inspection
 		if decision == policy.Approve || isWrite(reqs) {
-			insp, err = g.inspector.Inspect(ctx, name, req.Params.Arguments, reqs)
+			inspCtx, inspSpan := g.tel.Tracer.Start(ctx, "kubeguard.dry_run")
+			insp, err = g.inspector.Inspect(inspCtx, name, req.Params.Arguments, reqs)
+			if err != nil {
+				inspSpan.SetStatus(codes.Error, err.Error())
+			} else if insp.Rejected != "" {
+				inspSpan.SetAttributes(telemetry.Outcome.String("rejected"))
+			}
+			inspSpan.End()
 			if err != nil {
 				return refuse(policy.Deny, "inspect-error", "denied", Denied("could not check the target object: "+err.Error()))
 			}
@@ -342,10 +369,15 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 		}
 
 		if decision == policy.Approve {
-			res, err := g.approvals.Check(ctx, approval.Call{
+			apprCtx, apprSpan := g.tel.Tracer.Start(ctx, "kubeguard.approval")
+			res, err := g.approvals.Check(apprCtx, approval.Call{
 				Agent: agent, Tool: name, Arguments: req.Params.Arguments,
 				PolicyVersion: g.policy.Version, ResourceVersion: insp.ResourceVersion,
 			}, rule, reqs, insp.Detail)
+			if err == nil {
+				apprSpan.SetAttributes(telemetry.Outcome.String(res.Step))
+			}
+			apprSpan.End()
 			if err != nil {
 				g.log.Error("approval check failed", "tool", name, "err", err)
 				return refuse(policy.Deny, "approval-error", "denied", Denied("approval store unavailable"))
@@ -359,10 +391,11 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 			case approval.Refuse:
 				return refuse(policy.Deny, res.Step, "denied", Denied(res.Reason))
 			case approval.Forward:
-				rule = rule + "+" + res.Step // e.g. approve-exec+approval-used
 				if res.Request != nil {
 					entry.Approver = res.Request.Approver
+					g.tel.ApprovalWait(ctx, rule, res.Request.DecidedAt.Sub(res.Request.CreatedAt))
 				}
+				rule = rule + "+" + res.Step // e.g. approve-exec+approval-used
 			}
 		}
 
@@ -375,7 +408,7 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		res, err := g.upstream.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: req.Params.Arguments})
+		res, err := g.callUpstream(ctx, name, req.Params.Arguments)
 		if res != nil {
 			if n, cut := g.filterOutput(res); n > 0 || cut {
 				filtered := entry
@@ -400,6 +433,93 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 		}
 		g.log.Info("tools/call", "agent", agent, "tool", name, "decision", decision, "rule", rule,
 			"outcome", outcome, "ms", time.Since(start).Milliseconds())
+		telemetry.Note(ctx, string(decision), rule, outcome)
+		return res, err
+	}
+}
+
+// callUpstream forwards a call to the MCP server inside a CLIENT span, passing the trace on in
+// _meta so an upstream that traces joins the same trace.
+func (g *Gateway) callUpstream(ctx context.Context, name string, args json.RawMessage) (*mcp.CallToolResult, error) {
+	ctx, span := g.tel.Tracer.Start(ctx, "tools/call "+name, trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(telemetry.MethodName.String("tools/call"), telemetry.ToolName.String(name),
+			telemetry.OperationName.String("execute_tool")))
+	defer span.End()
+	params := &mcp.CallToolParams{Name: name, Arguments: args}
+	params.Meta = g.tel.Inject(ctx, nil)
+	start := time.Now()
+	res, err := g.upstream.CallTool(ctx, params)
+	errType := ""
+	switch {
+	case err != nil:
+		errType = "transport"
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	case res != nil && res.IsError:
+		errType = "tool_error"
+		span.SetStatus(codes.Error, "tool returned an error")
+	}
+	if errType != "" {
+		span.SetAttributes(telemetry.ErrorType.String(errType))
+	}
+	g.tel.ClientOperation(ctx, name, time.Since(start), errType)
+	return res, err
+}
+
+// metaOf returns a request's params._meta. Requests without params (tools/list from most
+// clients) hold a typed nil pointer, whose GetMeta would panic.
+func metaOf(req mcp.Request) map[string]any {
+	p := req.GetParams()
+	if p == nil {
+		return nil
+	}
+	if v := reflect.ValueOf(p); v.Kind() == reflect.Pointer && v.IsNil() {
+		return nil
+	}
+	return p.GetMeta()
+}
+
+// traceRequests wraps every agent request in a SERVER span named after the MCP method (and tool),
+// continuing the agent's trace from params._meta, and records the request's duration and the
+// gateway's decision as metrics.
+func (g *Gateway) traceRequests(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		var tool string
+		meta := metaOf(req)
+		if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
+			tool = call.Params.Name
+		}
+		spanName := method
+		attrs := []attribute.KeyValue{telemetry.MethodName.String(method)}
+		if tool != "" {
+			spanName += " " + tool
+			attrs = append(attrs, telemetry.ToolName.String(tool), telemetry.OperationName.String("execute_tool"))
+		}
+		if s := req.GetSession(); s != nil && s.ID() != "" {
+			attrs = append(attrs, telemetry.SessionID.String(s.ID()))
+		}
+		ctx = g.tel.Extract(ctx, meta)
+		ctx, span := g.tel.Tracer.Start(ctx, spanName, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attrs...))
+		defer span.End()
+		ctx, rec := telemetry.WithCall(ctx)
+
+		start := time.Now()
+		res, err := next(ctx, method, req)
+		errType := ""
+		switch {
+		case err != nil:
+			errType = "jsonrpc"
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		case rec.Outcome == "upstream-error":
+			errType = "tool_error"
+			span.SetStatus(codes.Error, "upstream error")
+		}
+		if errType != "" {
+			span.SetAttributes(telemetry.ErrorType.String(errType))
+		}
+		span.SetAttributes(rec.Attributes()...)
+		g.tel.ServerOperation(ctx, method, tool, rec, time.Since(start), errType)
 		return res, err
 	}
 }

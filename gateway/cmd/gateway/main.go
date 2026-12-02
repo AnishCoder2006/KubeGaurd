@@ -27,7 +27,11 @@ import (
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/pin"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/proxy"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/telemetry"
 )
+
+// version is set at build time (-ldflags "-X main.version=v0.6.0"); the release image does this.
+var version = "dev"
 
 func main() {
 	listen := flag.String("listen", ":8080", "address for agents")
@@ -54,6 +58,18 @@ func main() {
 	// SIGTERM is how Kubernetes stops the pod.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	tel, err := telemetry.Setup(ctx, version)
+	if err != nil {
+		fatal(log, "telemetry", err)
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := tel.Shutdown(sctx); err != nil {
+			log.Error("flush telemetry", "err", err)
+		}
+	}()
 
 	// Fail closed: if any of these can't be loaded, the gateway does not start.
 	pol, err := policy.Load(*policyPath)
@@ -137,6 +153,7 @@ func main() {
 		Approvals: approvals, Inspector: &dryrun.Inspector{Kube: kc},
 		RatePerSecond: *ratePerSec, Burst: *burst,
 		Pins: pins, UntrustedTools: toolsCfg.Untrusted, MaxOutputBytes: *maxOutput,
+		Telemetry: tel,
 	})
 	if err != nil {
 		fatal(log, "start gateway", err) // no upstream, no gateway
@@ -177,7 +194,8 @@ func main() {
 			stop() // no approval page, no gateway
 		}
 	}()
-	log.Info("gateway listening", "addr", *listen, "agents", len(reg.Agents), "policy_version", pol.Version)
+	log.Info("gateway listening", "addr", *listen, "agents", len(reg.Agents), "policy_version", pol.Version,
+		"version", version, "telemetry", telemetry.Enabled())
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Error("server", "err", err)
 	}
