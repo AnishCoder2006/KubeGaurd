@@ -31,6 +31,14 @@ spec:
       ports:
         - { port: metrics, protocol: TCP }
     {{- end }}
+    {{- if .Values.console.enabled }}
+    # The console (same release) reaches the approval page and the console API.
+    - from:
+        - podSelector:
+            matchLabels: {{- include "kubeguard.consoleSelectorLabels" . | nindent 14 }}
+      ports:
+        - { port: approvals, protocol: TCP }
+    {{- end }}
     {{- with .Values.networkPolicy.approvalFrom }}
     - from: {{- toYaml . | nindent 8 }}
       ports:

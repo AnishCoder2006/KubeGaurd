@@ -130,3 +130,23 @@ podLabels: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# The approver console (Next.js): live decisions, approvals, tool pins, audit log. It talks only to
+# the gateway's approval/API port; approvers sign in with their approver key.
+#   kubectl -n agent-gateway port-forward svc/kubeguard-console 3001:3000  ->  http://localhost:3001
+console:
+  enabled: false
+  image:
+    repository: ghcr.io/anishcoder2006/kubeguard-console
+    tag: ""                 # defaults to the chart's appVersion
+    pullPolicy: IfNotPresent
+  grafanaUrl: ""            # where browsers reach Grafana, for trace and dashboard links
+  sessionSecret: ""         # empty: generated once and kept across upgrades
+  cookieSecure: false       # true when the console is served over HTTPS
+  service:
+    port: 3000
+  ingressFrom: []           # NetworkPolicy peers allowed to reach the console (default: port-forward only)
+  podAnnotations: {}
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 384Mi }
