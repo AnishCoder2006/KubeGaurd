@@ -1,0 +1,17 @@
+{{- if .Values.grafanaDashboard.enabled }}
+{{- $json := .Files.Get "files/dashboards/kubeguard.json" }}
+{{- if not $json }}{{ fail "files/dashboards/kubeguard.json missing: run make chart-sync" }}{{ end }}
+# Picked up by the Grafana sidecar (kube-prometheus-stack) from any namespace.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kubeguard.fullname" . }}-dashboard
+  labels:
+    {{- include "kubeguard.labels" . | nindent 4 }}
+    {{- toYaml .Values.grafanaDashboard.labels | nindent 4 }}
+  annotations:
+    grafana_folder: {{ .Values.grafanaDashboard.folder | quote }}
+data:
+  kubeguard.json: |-
+{{ $json | indent 4 }}
+{{- end }}

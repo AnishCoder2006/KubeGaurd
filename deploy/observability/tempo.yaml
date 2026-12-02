@@ -1,0 +1,18 @@
+# grafana/tempo (single binary) values for KubeGuard (make monitoring). Chart version is pinned in
+# the Makefile (TEMPO_VERSION). Receives the gateway's OTLP/HTTP traces on :4318; Grafana queries
+# it on :3200. Traces are kept for a day on an emptyDir: enough for a lab, not an archive.
+tempo:
+  retention: 24h
+  receivers:
+    otlp:
+      protocols:
+        http: { endpoint: "0.0.0.0:4318" }
+        grpc: { endpoint: "0.0.0.0:4317" }
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { memory: 512Mi }
+persistence:
+  enabled: false
+# Tempo's own metrics in Prometheus (needs the kube-prometheus-stack CRDs, installed first).
+serviceMonitor:
+  enabled: true

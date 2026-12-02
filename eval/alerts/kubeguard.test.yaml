@@ -1,0 +1,162 @@
+# promtool unit tests for the chart's alert rules (make alerts-test). eval/alerts-test.sh renders
+# templates/prometheusrule.yaml with deploy/helm/values-monitoring.yaml into rendered-rules.yaml.
+# Each alert gets a "fires" case on synthetic series and a "stays quiet" case on healthy ones.
+rule_files: [rendered-rules.yaml]
+evaluation_interval: 15s
+
+tests:
+  # --- a tool changes mid-run -------------------------------------------------------------------
+  - interval: 15s
+    input_series:
+      - series: 'kubeguard_tools_quarantined{namespace="agent-gateway", job="kubeguard"}'
+        values: '0x8 1x12'          # 0 for 2m, then 1
+    alert_rule_test:
+      - { eval_time: 1m, alertname: KubeGuardToolQuarantined, exp_alerts: [] }
+      - eval_time: 4m
+        alertname: KubeGuardToolQuarantined
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: An upstream MCP tool changed and is quarantined
+              description: 1 tool(s) differ from their reviewed pins. Review the diff on the approval page (/tools) before approving.
+
+  # --- the audit log can't be written ------------------------------------------------------------
+  - interval: 15s
+    input_series:
+      - series: 'kubeguard_audit_errors_total{namespace="agent-gateway", job="kubeguard"}'
+        values: '0x8 0+1x8'         # flat for 2m, then one failure every 15s
+    alert_rule_test:
+      - { eval_time: 1m, alertname: KubeGuardAuditWriteFailures, exp_alerts: [] }
+      - eval_time: 3m
+        alertname: KubeGuardAuditWriteFailures
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: agent-gateway, job: kubeguard }
+            exp_annotations:
+              summary: The gateway cannot write its audit log
+              description: Allowed calls are being refused because the audit log is unavailable (disk full or volume problem?).
+
+  # --- sustained denials and a rate-limited agent ------------------------------------------------
+  - interval: 15s
+    input_series:
+      # 2 denials/s for 10 minutes (30 per 15s), over the 1/s threshold.
+      - series: 'kubeguard_decisions_total{namespace="agent-gateway", job="kubeguard", kubeguard_decision="deny", kubeguard_rule="deny-secret-access", kubeguard_outcome="denied", gen_ai_tool_name="resources_get"}'
+        values: '0+30x40'
+      # An agent hitting the rate limit all the time.
+      - series: 'kubeguard_decisions_total{namespace="agent-gateway", job="kubeguard", kubeguard_decision="deny", kubeguard_rule="rate-limit", kubeguard_outcome="denied", gen_ai_tool_name="pods_list_in_namespace"}'
+        values: '0+3x40'
+    alert_rule_test:
+      - { eval_time: 3m, alertname: KubeGuardDenialSpike, exp_alerts: [] }   # not yet for 5m
+      - eval_time: 9m
+        alertname: KubeGuardDenialSpike
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: Sustained burst of denied tool calls
+              description: "More than 1 denials/s for 5 minutes: an agent may be looping or under prompt injection. Check the 'Why calls were refused' panel."
+      - eval_time: 9m
+        alertname: KubeGuardAgentRateLimited
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: An agent keeps hitting the rate limit
+              description: "Calls refused by the per-agent rate limit for 5 minutes: a runaway agent loop?"
+
+  # --- normal traffic: no alert ------------------------------------------------------------------
+  - interval: 15s
+    input_series:
+      - series: 'up{namespace="agent-gateway", job="kubeguard"}'
+        values: '1x80'
+      - series: 'kubeguard_tools_quarantined{namespace="agent-gateway", job="kubeguard"}'
+        values: '0x80'
+      - series: 'kubeguard_audit_errors_total{namespace="agent-gateway", job="kubeguard"}'
+        values: '0x80'
+      - series: 'kubeguard_decisions_total{namespace="agent-gateway", job="kubeguard", kubeguard_decision="allow", kubeguard_rule="allow-reads", kubeguard_outcome="forwarded", gen_ai_tool_name="pods_get"}'
+        values: '0+15x80'
+      - series: 'kubeguard_decisions_total{namespace="agent-gateway", job="kubeguard", kubeguard_decision="deny", kubeguard_rule="deny-secret-access", kubeguard_outcome="denied", gen_ai_tool_name="resources_get"}'
+        values: '0+1x80'           # a few denials: normal
+      - series: 'kubeguard_decisions_total{namespace="agent-gateway", job="kubeguard", kubeguard_decision="allow", kubeguard_rule="allow-reads", kubeguard_outcome="upstream-error", gen_ai_tool_name="pods_get"}'
+        values: '0+1x80'           # ~6% upstream errors: under 20%
+      - series: 'mcp_server_operation_duration_seconds_bucket{namespace="agent-gateway", job="kubeguard", mcp_method_name="tools/call", le="0.05"}'
+        values: '0+15x80'          # every call under 50 ms
+      - series: 'mcp_server_operation_duration_seconds_bucket{namespace="agent-gateway", job="kubeguard", mcp_method_name="tools/call", le="+Inf"}'
+        values: '0+15x80'
+    alert_rule_test:
+      - { eval_time: 19m, alertname: KubeGuardToolQuarantined, exp_alerts: [] }
+      - { eval_time: 19m, alertname: KubeGuardAuditWriteFailures, exp_alerts: [] }
+      - { eval_time: 19m, alertname: KubeGuardDenialSpike, exp_alerts: [] }
+      - { eval_time: 19m, alertname: KubeGuardAgentRateLimited, exp_alerts: [] }
+      - { eval_time: 19m, alertname: KubeGuardDown, exp_alerts: [] }
+      - { eval_time: 19m, alertname: KubeGuardUpstreamErrors, exp_alerts: [] }
+      - { eval_time: 19m, alertname: KubeGuardSlowCalls, exp_alerts: [] }
+
+  # --- the gateway is down, then missing ---------------------------------------------------------
+  - interval: 15s
+    input_series:
+      - series: 'up{namespace="agent-gateway", job="kubeguard"}'
+        values: '1x4 0x20'          # healthy for 1m, then down
+    alert_rule_test:
+      - { eval_time: 2m, alertname: KubeGuardDown, exp_alerts: [] }          # down for 1m only
+      - eval_time: 4m
+        alertname: KubeGuardDown
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: agent-gateway }
+            exp_annotations:
+              summary: The KubeGuard gateway is not being scraped
+              description: No healthy gateway target for 2 minutes. Agents cannot reach the cluster (fail closed).
+  - interval: 15s
+    input_series:
+      - series: 'up{namespace="other", job="something-else"}'
+        values: '1x20'              # the gateway was never scraped at all
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: KubeGuardDown
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: agent-gateway }
+            exp_annotations:
+              summary: The KubeGuard gateway is not being scraped
+              description: No healthy gateway target for 2 minutes. Agents cannot reach the cluster (fail closed).
+
+  # --- many upstream failures, slow calls, slow approvals ----------------------------------------
+  - interval: 15s
+    input_series:
+      - series: 'kubeguard_decisions_total{namespace="agent-gateway", job="kubeguard", kubeguard_decision="allow", kubeguard_rule="allow-reads", kubeguard_outcome="forwarded", gen_ai_tool_name="pods_get"}'
+        values: '0+10x120'
+      - series: 'kubeguard_decisions_total{namespace="agent-gateway", job="kubeguard", kubeguard_decision="allow", kubeguard_rule="allow-reads", kubeguard_outcome="upstream-error", gen_ai_tool_name="pods_get"}'
+        values: '0+5x120'           # 5 of 15 forwarded calls fail: 33%
+      # Every call takes between 5 and 10 seconds.
+      - series: 'mcp_server_operation_duration_seconds_bucket{namespace="agent-gateway", job="kubeguard", mcp_method_name="tools/call", le="5"}'
+        values: '0x120'
+      - series: 'mcp_server_operation_duration_seconds_bucket{namespace="agent-gateway", job="kubeguard", mcp_method_name="tools/call", le="10"}'
+        values: '0+15x120'
+      - series: 'mcp_server_operation_duration_seconds_bucket{namespace="agent-gateway", job="kubeguard", mcp_method_name="tools/call", le="+Inf"}'
+        values: '0+15x120'
+      # Every approval waits between 300 and 600 seconds.
+      - series: 'kubeguard_approval_wait_seconds_bucket{namespace="agent-gateway", job="kubeguard", kubeguard_rule="approve-exec", le="300"}'
+        values: '0x120'
+      - series: 'kubeguard_approval_wait_seconds_bucket{namespace="agent-gateway", job="kubeguard", kubeguard_rule="approve-exec", le="600"}'
+        values: '0+1x120'
+      - series: 'kubeguard_approval_wait_seconds_bucket{namespace="agent-gateway", job="kubeguard", kubeguard_rule="approve-exec", le="+Inf"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - { eval_time: 5m, alertname: KubeGuardUpstreamErrors, exp_alerts: [] }   # not yet for 10m
+      - eval_time: 25m
+        alertname: KubeGuardUpstreamErrors
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: Many forwarded calls fail in the MCP server or the cluster
+              description: 33.33% of forwarded calls fail upstream (RBAC change? expired agent token? API server down?).
+      - eval_time: 25m
+        alertname: KubeGuardSlowCalls
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: Tool calls through the gateway are slow
+              description: p99 latency is 9.95s.
+      - eval_time: 25m
+        alertname: KubeGuardSlowApprovals
+        exp_alerts:
+          - exp_labels: { severity: info }
+            exp_annotations:
+              summary: Approvals take long
+              description: 90% of approvals took up to 9m 30s; held calls expire after 10 minutes.
