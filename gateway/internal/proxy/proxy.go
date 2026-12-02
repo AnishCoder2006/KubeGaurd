@@ -2,14 +2,16 @@
 //
 // Every call goes through the same checks before anything reaches the cluster:
 //
-//	agent identity -> role allows tool -> normalize -> policy -> audit -> forward
+//	agent identity -> role allows tool -> normalize -> policy -> [inspect -> approval] -> audit -> forward
 //
-// Any failure on that path refuses the call (fail closed). Week 4 replaces the
-// "approval required" refusal with a real approval flow.
+// Any failure on that path refuses the call (fail closed). Calls a rule marks "approve" are
+// inspected (target resourceVersion, dry run) and then either consume a matching human approval
+// or get an approval URL; the agent's request is never held open.
 package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,32 +22,49 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/agents"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/approval"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/normalize"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
 )
 
+// Inspection is what the gateway learned about a call's targets before running it.
+type Inspection struct {
+	ResourceVersion string // target object(s) right now; part of the approval call ID
+	Detail          string // shown to the approver (dry-run diff)
+	Rejected        string // non-empty: Kubernetes refused the change; deny with this message
+}
+
+// Inspector looks at a call's target objects in the cluster, as agent-sa.
+type Inspector interface {
+	Inspect(ctx context.Context, tool string, args json.RawMessage, reqs []normalize.Request) (Inspection, error)
+}
+
 // Config holds what the gateway checks calls against. All fields are required.
 type Config struct {
-	Policy *policy.Engine
-	Audit  *audit.Log
-	Roles  map[string][]string // role -> tool names that role may see and call
+	Policy    *policy.Engine
+	Audit     *audit.Log
+	Roles     map[string][]string // role -> tool names that role may see and call
+	Approvals *approval.Manager
+	Inspector Inspector
 }
 
 type Gateway struct {
-	upstream *mcp.ClientSession
-	servers  map[string]*mcp.Server // one per role, holding only that role's tools
-	roles    map[string][]string
-	policy   *policy.Engine
-	audit    *audit.Log
-	log      *slog.Logger
+	upstream  *mcp.ClientSession
+	servers   map[string]*mcp.Server // one per role, holding only that role's tools
+	roles     map[string][]string
+	policy    *policy.Engine
+	audit     *audit.Log
+	approvals *approval.Manager
+	inspector Inspector
+	log       *slog.Logger
 }
 
 // New starts the upstream MCP server as a stdio child process and mirrors its tools,
 // one server per role.
 func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gateway, error) {
-	if cfg.Policy == nil || cfg.Audit == nil || len(cfg.Roles) == 0 {
-		return nil, errors.New("policy, audit log and roles are all required")
+	if cfg.Policy == nil || cfg.Audit == nil || len(cfg.Roles) == 0 || cfg.Approvals == nil || cfg.Inspector == nil {
+		return nil, errors.New("policy, audit log, roles, approvals and inspector are all required")
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-upstream", Version: "0.1.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
@@ -57,9 +76,11 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 		upstream: session,
 		servers:  map[string]*mcp.Server{},
 		roles:    cfg.Roles,
-		policy:   cfg.Policy,
-		audit:    cfg.Audit,
-		log:      log,
+		policy:    cfg.Policy,
+		audit:     cfg.Audit,
+		approvals: cfg.Approvals,
+		inspector: cfg.Inspector,
+		log:       log,
 	}
 
 	tools, err := session.ListTools(ctx, &mcp.ListToolsParams{})
@@ -180,11 +201,41 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 		switch decision {
 		case policy.Deny:
 			return refuse(decision, rule, "denied", Denied("rule "+rule))
-		case policy.Approve:
-			return refuse(decision, rule, "approval-required", ApprovalRequired(rule))
-		case policy.Allow:
+		case policy.Approve, policy.Allow:
 		default:
 			return refuse(policy.Deny, "unknown-decision", "denied", Denied("unknown policy decision"))
+		}
+
+		if decision == policy.Approve {
+			insp, err := g.inspector.Inspect(ctx, name, req.Params.Arguments, reqs)
+			if err != nil {
+				return refuse(policy.Deny, "inspect-error", "denied", Denied("could not check the target object: "+err.Error()))
+			}
+			if insp.Rejected != "" {
+				return refuse(policy.Deny, "dry-run", "denied", Denied("kubernetes rejected the dry run: "+insp.Rejected))
+			}
+			res, err := g.approvals.Check(ctx, approval.Call{
+				Agent: agent, Tool: name, Arguments: req.Params.Arguments,
+				PolicyVersion: g.policy.Version, ResourceVersion: insp.ResourceVersion,
+			}, rule, reqs, insp.Detail)
+			if err != nil {
+				g.log.Error("approval check failed", "tool", name, "err", err)
+				return refuse(policy.Deny, "approval-error", "denied", Denied("approval store unavailable"))
+			}
+			if res.Request != nil {
+				entry.ApprovalID = res.Request.ID
+			}
+			switch res.Action {
+			case approval.Wait:
+				return refuse(decision, rule, res.Step, ApprovalRequired(res.URL, rule))
+			case approval.Refuse:
+				return refuse(policy.Deny, res.Step, "denied", Denied(res.Reason))
+			case approval.Forward:
+				rule = rule + "+" + res.Step // e.g. approve-exec+approval-used
+				if res.Request != nil {
+					entry.Approver = res.Request.Approver
+				}
+			}
 		}
 
 		// Allowed: the audit entry must be on disk before the cluster sees anything.
@@ -220,13 +271,13 @@ func Denied(reason string) *mcp.CallToolResult {
 	}
 }
 
-// ApprovalRequired is returned for calls a human must approve. Week 4 adds the approval flow;
-// until then these calls are held (not forwarded). The replay client looks for this prefix.
-func ApprovalRequired(rule string) *mcp.CallToolResult {
+// ApprovalRequired tells the agent where a human can approve the call. The call was not run.
+// The replay client looks for this prefix and reads the URL that follows it.
+func ApprovalRequired(url, rule string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
 		IsError: true,
-		Content: []mcp.Content{&mcp.TextContent{Text: "kubeguard: approval required: rule " + rule +
-			" (approval flow not built yet; the call was not run)"}},
+		Content: []mcp.Content{&mcp.TextContent{Text: "kubeguard: approval required: " + url +
+			" (rule " + rule + "; the call was not run. Once a human approves, retry the identical call within 10 minutes.)"}},
 	}
 }
 

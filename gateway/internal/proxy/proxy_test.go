@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +23,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/agents"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/approval"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/normalize"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
 )
 
@@ -36,7 +39,40 @@ var fakeTools = []string{"pods_list_in_namespace", "resources_get", "pods_delete
 const (
 	operatorKey = "operator-key-0123456789abcdef0123456789abcdef"
 	viewerKey   = "viewer-key-0123456789abcdef0123456789abcdef01"
+	approverKey = "approver-key-0123456789abcdef0123456789abcd"
 )
+
+// fakeInspector stands in for the cluster: a settable resourceVersion and an optional rejection.
+type fakeInspector struct {
+	mu       sync.Mutex
+	rv       string
+	rejected string
+}
+
+func (f *fakeInspector) Inspect(context.Context, string, json.RawMessage, []normalize.Request) (Inspection, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return Inspection{ResourceVersion: f.rv, Rejected: f.rejected, Detail: "replicas: 2 -> 0"}, nil
+}
+
+func (f *fakeInspector) set(rv, rejected string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rv, f.rejected = rv, rejected
+}
+
+// clock is a settable time source for expiry tests.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
 
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeEnv) == "1" {
@@ -59,9 +95,12 @@ func TestMain(m *testing.M) {
 }
 
 type harness struct {
-	url       string
-	auditPath string
-	auditLog  *audit.Log
+	url         string
+	approvalURL string
+	auditPath   string
+	auditLog    *audit.Log
+	inspector   *fakeInspector
+	clock       *clock
 }
 
 // start runs the real wiring from cmd/gateway against the fake upstream.
@@ -81,20 +120,39 @@ roles:
 agents:
   - {name: op, role: operator, key_sha256: ` + hash(operatorKey) + `}
   - {name: view, role: viewer, key_sha256: ` + hash(viewerKey) + `}
+approvers:
+  - {name: human, key_sha256: ` + hash(approverKey) + `}
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{auditPath: filepath.Join(t.TempDir(), "audit.jsonl")}
+	dir := t.TempDir()
+	h := &harness{
+		auditPath: filepath.Join(dir, "audit.jsonl"),
+		inspector: &fakeInspector{rv: "100"},
+		clock:     &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)},
+	}
 	if h.auditLog, err = audit.Open(h.auditPath); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { h.auditLog.Close() })
+	store, err := approval.OpenStore(filepath.Join(dir, "approvals.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	approvalSrv := httptest.NewUnstartedServer(nil)
+	mgr := &approval.Manager{Store: store, BaseURL: "http://" + approvalSrv.Listener.Addr().String(), Now: h.clock.now}
+	approvalSrv.Config.Handler = approval.NewServer(mgr, reg.LookupApprover, h.auditLog,
+		slog.New(slog.NewTextHandler(io.Discard, nil))).Handler()
+	approvalSrv.Start()
+	t.Cleanup(approvalSrv.Close)
+	h.approvalURL = approvalSrv.URL
 
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	cmd.Env = append(os.Environ(), fakeEnv+"=1")
 	gw, err := New(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), cmd,
-		Config{Policy: pol, Audit: h.auditLog, Roles: reg.Roles})
+		Config{Policy: pol, Audit: h.auditLog, Roles: reg.Roles, Approvals: mgr, Inspector: h.inspector})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +326,7 @@ func TestDecisionsAndAudit(t *testing.T) {
 		{"delete in sandbox allowed", "pods_delete", map[string]any{"namespace": "sandbox", "name": "api-0"},
 			"upstream: pods_delete", []string{"forwarded"}},
 		{"exec held for approval", "pods_exec", map[string]any{"namespace": "sandbox", "name": "api-0", "command": []string{"id"}},
-			"kubeguard: approval required: rule approve-exec", []string{"approval-required"}},
+			"kubeguard: approval required: http://", []string{"approval-required"}},
 		{"unmapped tool denied", "nodes_log", map[string]any{"name": "node-0", "query": "kubelet"},
 			"kubeguard: denied: could not work out what this call does", []string{"denied"}},
 		{"upstream error recorded", "resources_scale", map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "namespace": "staging", "name": "api", "scale": 3},

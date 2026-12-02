@@ -31,9 +31,34 @@ is refused. If the upstream then fails, a second entry with `upstream-error` is 
 call. Refusals (deny, approval required) are one entry each. Raw arguments never go in the log,
 only the normalized requests, because manifests can hold secrets.
 
-## "Approval required" holds the call until week 4
-Calls a rule marks `approve` are refused with `kubeguard: approval required` and are not forwarded.
-Week 4 replaces this with the approval page.
+## Approvals: a call ID, a SQLite row, a retry that consumes it once
+A call a rule marks `approve` is never held open. The gateway reads the target object(s) as
+agent-sa, computes the call ID = SHA-256 of the RFC 8785 canonical JSON of {tool, arguments,
+agent, policy_version, resource_version}, stores a pending row (SQLite via the pure-Go
+`modernc.org/sqlite`, `data/approvals.db`, gitignored) and answers
+`kubeguard: approval required: <url>`. A human approves on the approval page (:8090). The agent
+retries the identical call; the gateway recomputes the ID and consumes the approved row with one
+`UPDATE ... RETURNING` that must hit exactly one row, then forwards. Rows expire 10 minutes after
+creation. A retry then gets: already used, denied by the approver, or expired, each a deny. A
+second "loose" ID without the resourceVersion catches an approved call whose target changed
+afterwards: that retry is denied as stale instead of quietly opening a new request.
+Every step is audited (`approval-required`, `approval-pending`, `approved` /
+`rejected-by-approver` with the approver's name, `forwarded` with rule `<rule>+approval-used`,
+and each refusal).
+
+## Approval page: separate approver keys, Basic auth or Bearer, CSRF on every POST
+Approver keys live in `approvers:` in `policies/agents.yaml` and can't equal an agent key, so an
+agent key gets 401. Browsers send the approver key as the Basic-auth password; scripts send it as
+a Bearer token. Because browsers resend Basic credentials automatically, Approve and Deny are
+POSTs that need a CSRF token = HMAC(per-start secret, approver + request ID); cross-site
+`Sec-Fetch-Site` is refused too. Every response, 401s included, sends `X-Frame-Options: DENY`, a
+`frame-ancestors 'none'` CSP and `Cache-Control: no-store`. Rejected: a login form with session
+cookies (more state to protect for one approver on a laptop).
+
+## The gateway's own cluster checks use a tiny REST client, not client-go
+`internal/kube` reads the agent kubeconfig (token + CA only; insecure TLS refused), does
+discovery to map kind -> resource, and makes the few GET / dry-run calls the gateway needs, as
+agent-sa. client-go would add a large dependency tree for four HTTP calls.
 
 ## The cluster is the last wall: agent-sa, Pod Security and an admission policy
 kubernetes-mcp-server runs with `KUBECONFIG` pointing at `deploy/agent.kubeconfig` (gitignored),

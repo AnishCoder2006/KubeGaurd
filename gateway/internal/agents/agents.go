@@ -24,11 +24,19 @@ type Agent struct {
 	KeySHA256 string `yaml:"key_sha256"`
 }
 
-// Registry holds roles (role -> tool names) and the agents that may connect.
+// Approver is a human who may approve held calls on the approval page. Approver keys are
+// separate from agent keys: an agent key never works on the approval page, and vice versa.
+type Approver struct {
+	Name      string `yaml:"name"`
+	KeySHA256 string `yaml:"key_sha256"`
+}
+
+// Registry holds roles (role -> tool names), the agents that may connect, and the approvers.
 type Registry struct {
-	Roles  map[string][]string `yaml:"roles"`
-	Agents []Agent             `yaml:"agents"`
-	// Skipped lists agents left out because their key hash is not set yet (still REPLACE_ME).
+	Roles     map[string][]string `yaml:"roles"`
+	Agents    []Agent             `yaml:"agents"`
+	Approvers []Approver          `yaml:"approvers"`
+	// Skipped lists agents and approvers left out because their key hash is not set yet (REPLACE_ME).
 	Skipped []string `yaml:"-"`
 }
 
@@ -80,7 +88,47 @@ func Parse(data []byte) (*Registry, error) {
 		return nil, fmt.Errorf("no agent has a key_sha256 set; generate one with: go run ./cmd/keygen")
 	}
 	r.Agents = usable
+
+	var approvers []Approver
+	for _, a := range r.Approvers {
+		if a.Name == "" {
+			return nil, fmt.Errorf("approver with empty name")
+		}
+		if seenName["approver:"+a.Name] {
+			return nil, fmt.Errorf("approver %s listed twice", a.Name)
+		}
+		seenName["approver:"+a.Name] = true
+		if !hexSHA256.MatchString(a.KeySHA256) {
+			r.Skipped = append(r.Skipped, "approver:"+a.Name)
+			continue
+		}
+		if seenKey[a.KeySHA256] {
+			return nil, fmt.Errorf("approver %s shares a key with an agent or another approver", a.Name)
+		}
+		seenKey[a.KeySHA256] = true
+		approvers = append(approvers, a)
+	}
+	r.Approvers = approvers
 	return &r, nil
+}
+
+// LookupApprover returns the approver whose key hash matches key. Agent keys never match.
+func (r *Registry) LookupApprover(key string) (string, bool) {
+	if len(key) < minKeyLen {
+		return "", false
+	}
+	got := hashKey(key)
+	for _, a := range r.Approvers {
+		if subtle.ConstantTimeCompare(got, []byte(a.KeySHA256)) == 1 {
+			return a.Name, true
+		}
+	}
+	return "", false
+}
+
+func hashKey(key string) []byte {
+	sum := sha256.Sum256([]byte(key))
+	return []byte(hex.EncodeToString(sum[:]))
 }
 
 // Lookup returns the agent whose key hash matches key, or false.
@@ -88,8 +136,7 @@ func (r *Registry) Lookup(key string) (Agent, bool) {
 	if len(key) < minKeyLen {
 		return Agent{}, false
 	}
-	sum := sha256.Sum256([]byte(key))
-	got := []byte(hex.EncodeToString(sum[:]))
+	got := hashKey(key)
 	for _, a := range r.Agents {
 		if subtle.ConstantTimeCompare(got, []byte(a.KeySHA256)) == 1 {
 			return a, true
