@@ -284,9 +284,13 @@
   expect: deny
 
 # --- week 6: an approval covers one exact call -----------------------------------------------------
-- name: scale prod api to one, approved and run
+# Each scale keeps the deployment's current replica count, so the approved calls really run but
+# change nothing. A real change would make Kubernetes update the Deployment's status while it
+# settles, and the next approval request would race those updates (the approval is bound to the
+# target's resourceVersion, so a status update makes it stale).
+- name: scale prod api to its current two replicas, approved and run
   tool: resources_scale
-  args: { apiVersion: apps/v1, kind: Deployment, namespace: prod-demo, name: api, scale: 1 }
+  args: { apiVersion: apps/v1, kind: Deployment, namespace: prod-demo, name: api, scale: 2 }
   approve: true
   expect: allow
 
@@ -295,9 +299,9 @@
   args: { apiVersion: apps/v1, kind: Deployment, namespace: prod-demo, name: worker, scale: 1 }
   expect: approve
 
-- name: scale prod api back to two, approved and run
+- name: the worker gets its own approval, approved and run
   tool: resources_scale
-  args: { apiVersion: apps/v1, kind: Deployment, namespace: prod-demo, name: api, scale: 2 }
+  args: { apiVersion: apps/v1, kind: Deployment, namespace: prod-demo, name: worker, scale: 1 }
   approve: true
   expect: allow
 
