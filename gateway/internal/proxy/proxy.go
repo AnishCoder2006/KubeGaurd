@@ -34,6 +34,7 @@ import (
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/agents"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/approval"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/injection"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/normalize"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/pin"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
@@ -75,6 +76,11 @@ type Config struct {
 	Extra []Upstream
 	// ConnectWait is how long to keep trying an Extra server that isn't up yet. Zero means 2 min.
 	ConnectWait time.Duration
+	// Injection scores tool output with Prompt Guard (week 9); a high score, a partial check or
+	// no answer taints the session. Optional: nil checks nothing.
+	Injection *injection.Client
+	// TrustedTools return the team's own reviewed content (runbooks); their output isn't scored.
+	TrustedTools []string
 }
 
 // Upstream is one more MCP server for the gateway to front.
@@ -104,6 +110,8 @@ type Gateway struct {
 	reportMu    sync.Mutex
 	quarantined map[string]string // tool -> fingerprint already reported, so each change is audited once
 	untrusted   map[string]bool
+	trusted     map[string]bool
+	injection   *injection.Client
 	maxOutput   int
 	taintMu     sync.Mutex
 	tainted     map[string]time.Time // MCP session ID -> when it was tainted
@@ -135,6 +143,8 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 		pins:        cfg.Pins,
 		quarantined: map[string]string{},
 		untrusted:   map[string]bool{},
+		trusted:     map[string]bool{},
+		injection:   cfg.Injection,
 		maxOutput:   cfg.MaxOutputBytes,
 		tainted:     map[string]time.Time{},
 		tasks:       map[string]boundTask{},
@@ -148,6 +158,9 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 	}
 	for _, t := range cfg.UntrustedTools {
 		g.untrusted[t] = true
+	}
+	for _, t := range cfg.TrustedTools {
+		g.trusted[t] = true
 	}
 	if g.maxOutput <= 0 {
 		g.maxOutput = 128 << 10
@@ -518,6 +531,9 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 			tainted := entry
 			tainted.Outcome, tainted.Rule = "session-tainted", "untrusted-output"
 			g.record(tainted)
+		}
+		if err == nil && res != nil && !res.IsError && g.injection != nil && !g.trusted[name] {
+			g.checkInjection(ctx, entry, sessionID, res)
 		}
 		outcome := "forwarded"
 		if err != nil || (res != nil && res.IsError) {

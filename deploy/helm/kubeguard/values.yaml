@@ -131,6 +131,21 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
+# Prompt Guard 2 22M (week 9), a sidecar in the gateway's pod on 127.0.0.1:8095. The gateway
+# scores every tool output except the runbooks'; a score at or above the threshold, an output too
+# long to score in full, or no answer at all taints the session, so the agent's later writes need
+# a human. A signal, not a wall: reads always continue. About 250 MiB with the model loaded.
+promptGuard:
+  enabled: false
+  image:
+    repository: ghcr.io/anishcoder2006/kubeguard-promptguard
+    tag: ""                 # defaults to the chart's appVersion
+    pullPolicy: IfNotPresent
+  threshold: 0.5
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "1", memory: 512Mi }
+
 # The runbook search (runbook-mcp, Phase 3): search_runbooks and get_runbook, served to agents
 # through the gateway (pinned, checked by policy, audited). Postgres with pgvector runs as a sidecar
 # in the same pod; the index is rebuilt from the runbooks in the image at every start.

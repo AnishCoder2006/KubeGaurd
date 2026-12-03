@@ -23,6 +23,7 @@ import (
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/approval"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/dryrun"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/injection"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/kube"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/pin"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
@@ -55,6 +56,8 @@ func main() {
 	runbooksURL := flag.String("runbooks-url", "", "the runbook search (runbook-mcp) Streamable HTTP endpoint; its tools are mirrored beside kubernetes-mcp-server's")
 	runbookPins := flag.String("runbook-pins", "policies/runbook-pins.json", "reviewed fingerprints of the runbook search's tools")
 	writeRunbookPins := flag.String("write-runbook-pins", "", "write the runbook search's current tool fingerprints to this file and exit (needs --runbooks-url)")
+	injectionURL := flag.String("injection-url", "", "the Prompt Guard sidecar's /score endpoint (e.g. http://127.0.0.1:8095/score); tool output it flags, or can't check, taints the session")
+	injectionThreshold := flag.Float64("injection-threshold", 0.5, "Prompt Guard score at or above which an output is treated as an injection")
 	metricsListen := flag.String("metrics-listen", "", "serve Prometheus metrics on this address at /metrics (e.g. :9464); its own port, so a NetworkPolicy can open it to the monitoring namespace only")
 	flag.Parse()
 
@@ -149,6 +152,7 @@ func main() {
 	}
 	var toolsCfg struct {
 		Untrusted []string `yaml:"untrusted"`
+		Trusted   []string `yaml:"trusted"`
 	}
 	if data, err := os.ReadFile(*toolsPath); err != nil {
 		fatal(log, "load tools file", err)
@@ -173,12 +177,17 @@ func main() {
 		log.Warn("no approver has a key: calls that need approval can never be approved")
 	}
 
+	var injectionClient *injection.Client
+	if *injectionURL != "" {
+		injectionClient = &injection.Client{URL: *injectionURL, Threshold: *injectionThreshold}
+		log.Info("prompt guard on", "url", *injectionURL, "threshold", *injectionThreshold)
+	}
 	gw, err := proxy.New(ctx, log, cmd, proxy.Config{
 		Policy: pol, Audit: auditLog, Roles: reg.Roles,
 		Approvals: approvals, Inspector: &dryrun.Inspector{Kube: kc},
 		RatePerSecond: *ratePerSec, Burst: *burst,
 		Pins: pins, UntrustedTools: toolsCfg.Untrusted, MaxOutputBytes: *maxOutput,
-		Telemetry: tel, Extra: extra,
+		Telemetry: tel, Extra: extra, TrustedTools: toolsCfg.Trusted, Injection: injectionClient,
 	})
 	if err != nil {
 		fatal(log, "start gateway", err) // no upstream, no gateway

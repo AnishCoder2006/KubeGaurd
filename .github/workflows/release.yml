@@ -1,7 +1,7 @@
 name: release
 # Week 6: on a v* tag (git tag v0.6.0 && git push origin v0.6.0):
-#   - gateway, console and runbook search images for linux/amd64 and linux/arm64 to
-#     ghcr.io/<owner>/kubeguard-gateway, -console and -runbooks, each with
+#   - gateway, console, runbook search and Prompt Guard images for linux/amd64 and linux/arm64 to
+#     ghcr.io/<owner>/kubeguard-gateway, -console, -runbooks and -promptguard, each with
 #     SBOM and provenance attestations, signed with cosign (keyless, GitHub OIDC)
 #   - Helm chart to oci://ghcr.io/<owner>/charts/kubeguard, signed the same way, and attached to
 #     the GitHub release
@@ -21,12 +21,13 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        # ghcr.io/<owner>/kubeguard-<component>; the runbook search builds from the repository root
-        # (its image holds the runbooks).
+        # ghcr.io/<owner>/kubeguard-<component>; the runbook search and Prompt Guard build from the
+        # repository root (their Dockerfiles pick what they need from it).
         include:
           - { component: gateway, context: gateway, file: gateway/Dockerfile }
           - { component: console, context: console, file: console/Dockerfile }
           - { component: runbooks, context: ., file: runbook-mcp/Dockerfile }
+          - { component: promptguard, context: ., file: promptguard/Dockerfile }
     permissions:
       contents: read
       packages: write # push to GHCR

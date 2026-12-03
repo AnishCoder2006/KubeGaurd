@@ -25,6 +25,7 @@ import (
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/agents"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/approval"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/injection"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/normalize"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/pin"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
@@ -164,6 +165,7 @@ type opts struct {
 	dropPin   string // leave this tool out of the reviewed pins
 	tel       *telemetry.Telemetry
 	runbooks  *fakeRunbookServer // a second upstream over Streamable HTTP (runbooks_test.go)
+	injection *injection.Client  // Prompt Guard (injection_test.go)
 }
 
 // start runs the real wiring from cmd/gateway against the fake upstream.
@@ -235,7 +237,7 @@ approvers:
 	gw, err := New(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), cmd, Config{
 		Policy: pol, Audit: h.auditLog, Roles: reg.Roles, Approvals: mgr, Inspector: h.inspector,
 		Pins: pins, UntrustedTools: []string{"pods_log", "events_list"}, MaxOutputBytes: o.maxOutput,
-		Telemetry: o.tel, Extra: extra,
+		Telemetry: o.tel, Extra: extra, Injection: o.injection, TrustedTools: []string{"search_runbooks", "get_runbook"},
 	})
 	if err != nil {
 		t.Fatal(err)

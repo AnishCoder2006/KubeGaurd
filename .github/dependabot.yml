@@ -30,3 +30,9 @@ updates:
   - package-ecosystem: docker
     directory: /runbook-mcp
     schedule: { interval: weekly }
+  - package-ecosystem: pip
+    directory: /promptguard
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: /promptguard
+    schedule: { interval: weekly }

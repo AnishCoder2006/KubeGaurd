@@ -1,0 +1,6 @@
+# Build context is the repository root; send only what the image needs.
+*
+!promptguard/pyproject.toml
+!promptguard/model.sha256
+!promptguard/promptguard
+**/__pycache__

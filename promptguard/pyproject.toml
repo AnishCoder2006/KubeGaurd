@@ -1,0 +1,21 @@
+[project]
+name = "promptguard"
+version = "0.1.0"
+description = "Prompt Guard 2 (22M) on CPU as a localhost sidecar: scores tool output for instructions aimed at an AI agent"
+requires-python = ">=3.12"
+dependencies = [
+    "onnxruntime==1.32.0",
+    "tokenizers==0.23.3",
+    "numpy==2.5.5",
+]
+
+[project.optional-dependencies]
+# evaluate.py reads the labelled cases (YAML); the image doesn't need it.
+eval = ["pyyaml==6.0.4"]
+test = ["pytest==9.2.0", "pyyaml==6.0.4"]
+
+[tool.setuptools]
+packages = ["promptguard"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
