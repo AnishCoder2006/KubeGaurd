@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -17,11 +16,11 @@ import (
 // share one refresh. Any error leaves the caller to refuse the call (fail closed).
 func (g *Gateway) refreshPins(ctx context.Context) error {
 	_, err, _ := g.refresh.Do("pins", func() (any, error) {
-		res, err := g.upstream.ListTools(ctx, &mcp.ListToolsParams{})
+		tools, _, err := g.listTools(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("list upstream tools: %w", err)
+			return nil, err
 		}
-		return nil, g.checkPins(ctx, res.Tools)
+		return nil, g.checkPins(ctx, tools)
 	})
 	return err
 }

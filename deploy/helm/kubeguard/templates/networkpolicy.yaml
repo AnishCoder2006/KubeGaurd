@@ -64,6 +64,14 @@ spec:
         - ipBlock: { cidr: {{ . }} }
         {{- end }}
       {{- end }}
+    {{- if .Values.runbooks.enabled }}
+    # The runbook search (same release).
+    - to:
+        - podSelector:
+            matchLabels: {{- include "kubeguard.runbooksSelectorLabels" . | nindent 14 }}
+      ports:
+        - { port: 8000, protocol: TCP }
+    {{- end }}
     {{- if .Values.otel.endpoint }}
     {{- $u := urlParse .Values.otel.endpoint }}
     {{- $port := (splitList ":" $u.host | last) }}

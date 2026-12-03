@@ -1,0 +1,134 @@
+{{- if .Values.runbooks.enabled }}
+{{- $name := include "kubeguard.runbooksName" . }}
+# The runbook search (runbook-mcp): search_runbooks and get_runbook over Streamable HTTP, mirrored
+# by the gateway beside the Kubernetes tools. The index is built from the runbooks baked into the
+# image every time the pod starts, so Postgres holds only derived data: it runs as a sidecar in the
+# same pod on an emptyDir, with no TCP listener at all. runbook-mcp reaches it over the Unix socket
+# in a shared directory, so nothing else in the cluster can.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "kubeguard.runbooksLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "kubeguard.runbooksSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "kubeguard.runbooksSelectorLabels" . | nindent 8 }}
+      {{- with .Values.runbooks.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      # Neither container needs the Kubernetes API.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        # A native sidecar (restartPolicy: Always): started, and ready, before runbook-mcp.
+        - name: postgres
+          restartPolicy: Always
+          image: "{{ .Values.runbooks.postgres.image.repository }}:{{ .Values.runbooks.postgres.image.tag }}"
+          imagePullPolicy: {{ .Values.runbooks.postgres.image.pullPolicy }}
+          # initdb, then the server, without the image's entrypoint: its init step runs a temporary
+          # server on the same socket, which the probe could mistake for the real one. Trust auth on
+          # a socket only this pod mounts, with no TCP listener: there is no network path to it.
+          command: [sh, -c]
+          args:
+            - |
+              [ -s "$PGDATA/PG_VERSION" ] || initdb --username=runbooks --auth=trust --no-instructions >/dev/null
+              exec postgres -c listen_addresses= -c unix_socket_directories=/run/postgresql
+          env:
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+            - { name: PGHOST, value: /run/postgresql }
+          startupProbe:
+            exec: { command: [pg_isready, -U, runbooks, -d, postgres] }
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            exec: { command: [pg_isready, -U, runbooks, -d, postgres] }
+            periodSeconds: 10
+          resources: {{- toYaml .Values.runbooks.postgres.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+            runAsUser: 999 # postgres in the image
+          volumeMounts:
+            - { name: pgdata, mountPath: /var/lib/postgresql/data }
+            - { name: pgsocket, mountPath: /run/postgresql }
+            - { name: pgtmp, mountPath: /tmp }
+      containers:
+        - name: runbook-mcp
+          image: "{{ .Values.runbooks.image.repository }}:{{ .Values.runbooks.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.runbooks.image.pullPolicy }}
+          env:
+            - { name: RUNBOOK_DSN, value: "postgresql://runbooks@/postgres?host=/run/postgresql" }
+          ports:
+            - { name: mcp, containerPort: 8000, protocol: TCP }
+          # The port opens only after the index is built and both models are loaded.
+          startupProbe:
+            tcpSocket: { port: mcp }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket: { port: mcp }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: mcp }
+            periodSeconds: 20
+          resources: {{- toYaml .Values.runbooks.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - { name: pgsocket, mountPath: /run/postgresql }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: pgdata
+          emptyDir: { sizeLimit: 256Mi }
+        - name: pgsocket
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: pgtmp
+          emptyDir: { sizeLimit: 64Mi }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "kubeguard.runbooksLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "kubeguard.runbooksSelectorLabels" . | nindent 4 }}
+  ports:
+    - { name: mcp, port: 8000, targetPort: mcp, protocol: TCP }
+{{- if .Values.networkPolicy.enabled }}
+---
+# Only the gateway reaches the runbook search; agents get its tools through the gateway, with the
+# gateway's policy, pins and audit. The pod needs no egress at all: the models and runbooks are in
+# the image and Postgres is a Unix socket away.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "kubeguard.runbooksLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "kubeguard.runbooksSelectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "kubeguard.selectorLabels" . | nindent 14 }}
+      ports:
+        - { port: mcp, protocol: TCP }
+  egress: []
+{{- end }}
+{{- end }}

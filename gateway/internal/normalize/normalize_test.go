@@ -99,3 +99,15 @@ func TestTooLarge(t *testing.T) {
 		t.Fatal("expected size error")
 	}
 }
+
+// The runbook search's tools are reads of a non-Kubernetes kind, so only read rules apply.
+func TestRunbookTools(t *testing.T) {
+	got, err := Normalize("search_runbooks", []byte(`{"query":"pod keeps restarting","k":3}`))
+	if err != nil || len(got) != 1 || got[0].Verb != "list" || got[0].Kind != "Runbook" || got[0].Namespace != "" {
+		t.Fatalf("search_runbooks: %+v %v", got, err)
+	}
+	got, err = Normalize("get_runbook", []byte(`{"runbook_id":"oomkilled"}`))
+	if err != nil || got[0].Verb != "get" || got[0].Kind != "Runbook" || got[0].Name != "oomkilled" {
+		t.Fatalf("get_runbook: %+v %v", got, err)
+	}
+}

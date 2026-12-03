@@ -71,5 +71,15 @@ if kubectl -n "$NS" get svc "${RELEASE:-kubeguard}-console" >/dev/null 2>&1; the
   check sandbox     "$CONSOLE" 3000 BLOCKED
 fi
 
+# With the runbook search installed: only the gateway reaches it. Agents get its tools through the
+# gateway (policy, pins, audit), never directly.
+if kubectl -n "$NS" get svc "${RELEASE:-kubeguard}-runbooks" >/dev/null 2>&1; then
+  RUNBOOKS="${RELEASE:-kubeguard}-runbooks.$NS.svc"
+  GATEWAY_LABELS="app.kubernetes.io/name: kubeguard, app.kubernetes.io/instance: ${RELEASE:-kubeguard}, app.kubernetes.io/component: gateway"
+  check "$NS/gateway-pod" "$RUNBOOKS" 8000 REACHED "$GATEWAY_LABELS"
+  check "$AGENTS"         "$RUNBOOKS" 8000 BLOCKED
+  check sandbox           "$RUNBOOKS" 8000 BLOCKED
+fi
+
 [ "$failed" -eq 0 ] || { echo "$failed NetworkPolicy check(s) failed" >&2; exit 1; }
 echo "NetworkPolicy: all checks passed"

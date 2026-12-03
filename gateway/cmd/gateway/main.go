@@ -52,6 +52,9 @@ func main() {
 	upstreamCmd := flag.String("upstream-cmd", "", "run this MCP server instead of kubernetes-mcp-server (tests, e.g. the rug-pull server)")
 	upstreamBin := flag.String("upstream-bin", "", "run this kubernetes-mcp-server binary (the container image ships one) instead of npx; must be --upstream-version")
 	writePins := flag.String("write-pins", "", "write the upstream's current tool fingerprints to this file and exit")
+	runbooksURL := flag.String("runbooks-url", "", "the runbook search (runbook-mcp) Streamable HTTP endpoint; its tools are mirrored beside kubernetes-mcp-server's")
+	runbookPins := flag.String("runbook-pins", "policies/runbook-pins.json", "reviewed fingerprints of the runbook search's tools")
+	writeRunbookPins := flag.String("write-runbook-pins", "", "write the runbook search's current tool fingerprints to this file and exit (needs --runbooks-url)")
 	metricsListen := flag.String("metrics-listen", "", "serve Prometheus metrics on this address at /metrics (e.g. :9464); its own port, so a NetworkPolicy can open it to the monitoring namespace only")
 	flag.Parse()
 
@@ -112,8 +115,18 @@ func main() {
 	}
 	cmd.Env = append(withoutEnv(os.Environ(), "KUBECONFIG"), "KUBECONFIG="+*agentKubeconfig)
 
+	if *writeRunbookPins != "" {
+		if *runbooksURL == "" {
+			fatal(log, "write runbook pins", errors.New("--runbooks-url is required"))
+		}
+		if err := writePinsFile(ctx, &mcp.StreamableClientTransport{Endpoint: *runbooksURL}, *writeRunbookPins, "runbook-mcp", "0.1.0"); err != nil {
+			fatal(log, "write runbook pins", err)
+		}
+		log.Info("wrote runbook tool pins: review the definitions, then commit the file", "file", *writeRunbookPins)
+		return
+	}
 	if *writePins != "" {
-		if err := writePinsFile(ctx, cmd, *writePins, serverName, serverVersion); err != nil {
+		if err := writePinsFile(ctx, &mcp.CommandTransport{Command: cmd}, *writePins, serverName, serverVersion); err != nil {
 			fatal(log, "write tool pins", err)
 		}
 		log.Info("wrote tool pins: review the definitions, then commit the file", "file", *writePins)
@@ -122,6 +135,17 @@ func main() {
 	pinsFile, err := pin.LoadFile(*toolPins)
 	if err != nil {
 		fatal(log, "load tool pins", err)
+	}
+	var extra []proxy.Upstream
+	if *runbooksURL != "" {
+		rp, err := pin.LoadFile(*runbookPins)
+		if err != nil {
+			fatal(log, "load runbook tool pins", err)
+		}
+		if pinsFile, err = pin.Merge(pinsFile, rp); err != nil {
+			fatal(log, "merge tool pins", err)
+		}
+		extra = append(extra, proxy.Upstream{Name: "runbook-mcp", Transport: &mcp.StreamableClientTransport{Endpoint: *runbooksURL}})
 	}
 	var toolsCfg struct {
 		Untrusted []string `yaml:"untrusted"`
@@ -154,7 +178,7 @@ func main() {
 		Approvals: approvals, Inspector: &dryrun.Inspector{Kube: kc},
 		RatePerSecond: *ratePerSec, Burst: *burst,
 		Pins: pins, UntrustedTools: toolsCfg.Untrusted, MaxOutputBytes: *maxOutput,
-		Telemetry: tel,
+		Telemetry: tel, Extra: extra,
 	})
 	if err != nil {
 		fatal(log, "start gateway", err) // no upstream, no gateway
@@ -221,10 +245,10 @@ func main() {
 	}
 }
 
-// writePinsFile fingerprints the upstream's current tools into a pins file for a human to review.
-func writePinsFile(ctx context.Context, cmd *exec.Cmd, path, server, version string) error {
+// writePinsFile fingerprints an upstream's current tools into a pins file for a human to review.
+func writePinsFile(ctx context.Context, t mcp.Transport, path, server, version string) error {
 	client := mcp.NewClient(&mcp.Implementation{Name: "kubeguard-pins", Version: "0.1.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	session, err := client.Connect(ctx, t, nil)
 	if err != nil {
 		return err
 	}

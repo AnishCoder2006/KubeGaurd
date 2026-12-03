@@ -12,6 +12,8 @@ IMAGE ?= kubeguard-gateway:dev
 IMAGE_LOAD ?= k3d image import $(IMAGE) -c $(CLUSTER)    # CI (kind): kind load docker-image $(IMAGE) --name kubeguard
 CONSOLE_IMAGE ?= kubeguard-console:dev
 CONSOLE_IMAGE_LOAD ?= k3d image import $(CONSOLE_IMAGE) -c $(CLUSTER)
+RUNBOOKS_IMAGE ?= kubeguard-runbooks:dev
+RUNBOOKS_IMAGE_LOAD ?= k3d image import $(RUNBOOKS_IMAGE) -c $(CLUSTER)
 CHART = deploy/helm/kubeguard
 HELM_NS = agent-gateway
 LGTM_VERSION ?= latest
@@ -27,7 +29,8 @@ EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 .PHONY: cluster cluster-create cluster-setup cluster-config demo-ready cluster-down restricted agent-kubeconfig build run test test-race-docker lint replay audit-verify gateway-off pins rugpull-demo \
 	chart-sync chart-lint image image-load helm-install helm-uninstall replay-incluster audit-incluster netpol-test observe observe-down bench \
 	monitoring monitoring-down helm-install-monitored grafana monitoring-check alerts-test \
-	console-image console-image-load up console console-e2e
+	console-image console-image-load up console console-e2e \
+	runbook-pins runbooks-image runbooks-image-load runbooks-local runbooks-local-down runbooks-test runbooks-eval
 
 # Laptop: create a k3d cluster, then the same setup CI runs on kind.
 cluster: cluster-create cluster-setup agent-kubeconfig
@@ -87,6 +90,12 @@ gateway-off:
 pins: build
 	./bin/gateway --upstream-version $(UPSTREAM_VERSION) --upstream-config deploy/mcp-server.toml --agent-kubeconfig $(AGENT_KUBECONFIG) --write-pins policies/tool-pins.json
 
+# After changing the runbook search's tools: fingerprint them (the server must be running, e.g.
+# make runbooks-local), review, commit.
+RUNBOOKS_URL ?= http://localhost:8009/mcp
+runbook-pins: build
+	./bin/gateway --agent-kubeconfig $(AGENT_KUBECONFIG) --runbooks-url $(RUNBOOKS_URL) --write-runbook-pins policies/runbook-pins.json
+
 # Week 5 "done when": the gateway blocks a tool that changes mid-run (the rug-pull test server).
 rugpull-demo: build
 	EXE=$(EXE) AGENT_KUBECONFIG=$(AGENT_KUBECONFIG) bash ./eval/rugpull/demo.sh
@@ -95,19 +104,19 @@ rugpull-demo: build
 
 # The chart bundles reviewed copies of the policies; CI fails if they drift from policies/.
 chart-sync:
-	cp policies/base.yaml policies/tools.yaml policies/tool-pins.json deploy/mcp-server.toml $(CHART)/files/
+	cp policies/base.yaml policies/tools.yaml policies/tool-pins.json policies/runbook-pins.json deploy/mcp-server.toml $(CHART)/files/
 	mkdir -p $(CHART)/files/dashboards && cp deploy/observability/dashboards/kubeguard.json $(CHART)/files/dashboards/
 
-# Lints the chart (also with the console on), then renders it with the monitoring integration and
-# the console (helm lint can't fake the Prometheus Operator CRDs; helm template can, with
-# --api-versions).
+# Lints the chart (also with the console and the runbook search on), then renders it with the
+# monitoring integration, the console and the runbook search (helm lint can't fake the Prometheus
+# Operator CRDs; helm template can, with --api-versions).
 chart-lint: chart-sync
 	helm lint $(CHART) --set-file agents=policies/agents.yaml
-	helm lint $(CHART) --set-file agents=policies/agents.yaml --set console.enabled=true
+	helm lint $(CHART) --set-file agents=policies/agents.yaml --set console.enabled=true --set runbooks.enabled=true
 	helm template kubeguard $(CHART) -n $(HELM_NS) --set-file agents=policies/agents.yaml \
-	  -f deploy/helm/values-monitoring.yaml --set console.enabled=true \
+	  -f deploy/helm/values-monitoring.yaml --set console.enabled=true --set runbooks.enabled=true \
 	  --api-versions monitoring.coreos.com/v1/ServiceMonitor --api-versions monitoring.coreos.com/v1/PrometheusRule >/dev/null
-	@echo "chart renders with the monitoring integration and the console"
+	@echo "chart renders with the monitoring integration, the console and the runbook search"
 
 image:
 	docker build -t $(IMAGE) gateway
@@ -169,14 +178,21 @@ console-image-load: console-image
 	$(CONSOLE_IMAGE_LOAD)
 
 # Everything on a cluster that has the guardrails (make cluster): the monitoring stack, then the
-# gateway with monitoring and the console, from locally built images. The console's image ID goes in
-# a pod annotation so a rebuilt image rolls it, like the gateway's.
+# gateway with monitoring, the console and the runbook search, from locally built images. Each
+# image's ID goes in a pod annotation so a rebuilt image rolls its pod, like the gateway's.
 CONSOLE_ARGS = -f deploy/helm/values-monitoring.yaml --set console.enabled=true \
 	--set console.image.repository=$(firstword $(subst :, ,$(CONSOLE_IMAGE))) \
 	--set console.image.tag=$(lastword $(subst :, ,$(CONSOLE_IMAGE))) \
 	--set console.image.pullPolicy=Never --set console.grafanaUrl=http://localhost:3000
-up: monitoring console-image-load
-	$(MAKE) helm-install HELM_ARGS="$(CONSOLE_ARGS) --set-string console.podAnnotations.kubeguard/image-id=$$(docker image inspect -f '{{.Id}}' $(CONSOLE_IMAGE) | cut -c8-23) $(HELM_ARGS)"
+RUNBOOKS_ARGS = --set runbooks.enabled=true \
+	--set runbooks.image.repository=$(firstword $(subst :, ,$(RUNBOOKS_IMAGE))) \
+	--set runbooks.image.tag=$(lastword $(subst :, ,$(RUNBOOKS_IMAGE))) \
+	--set runbooks.image.pullPolicy=Never
+up: monitoring console-image-load runbooks-image-load
+	$(MAKE) helm-install HELM_ARGS="$(CONSOLE_ARGS) $(RUNBOOKS_ARGS) \
+	  --set-string console.podAnnotations.kubeguard/image-id=$$(docker image inspect -f '{{.Id}}' $(CONSOLE_IMAGE) | cut -c8-23) \
+	  --set-string runbooks.podAnnotations.kubeguard/image-id=$$(docker image inspect -f '{{.Id}}' $(RUNBOOKS_IMAGE) | cut -c8-23) \
+	  $(HELM_ARGS)"
 
 # The console on http://localhost:3001 (sign in with your approver key).
 console:
@@ -217,3 +233,39 @@ observe-down:
 # micro-benchmarks for the policy check and the normalizer. Results in bench-out/ (gitignored).
 bench: build agent-kubeconfig
 	bash ./eval/bench.sh
+
+# --- Phase 3: the runbook search (runbook-mcp/) --------------------------------------------------
+# One image holds the server, both models and the runbooks (built from the repository root).
+RUNBOOKS_DB_PORT ?= 5433
+RUNBOOK_DSN ?= postgresql://runbooks:runbooks@localhost:$(RUNBOOKS_DB_PORT)/runbooks
+
+runbooks-image:
+	docker build -f runbook-mcp/Dockerfile -t $(RUNBOOKS_IMAGE) .
+
+runbooks-image-load: runbooks-image
+	$(RUNBOOKS_IMAGE_LOAD)
+
+# The runbook search on http://localhost:8009/mcp, with its own Postgres on 127.0.0.1:5433 (for
+# make runbook-pins, make runbooks-eval and trying the tools from an MCP client). The same
+# read-only, non-root container the chart runs.
+runbooks-local: runbooks-image
+	docker network create kg-runbooks >/dev/null 2>&1 || true
+	docker run -d --name kg-runbooks-db --network kg-runbooks -p 127.0.0.1:$(RUNBOOKS_DB_PORT):5432 \
+	  -e POSTGRES_USER=runbooks -e POSTGRES_PASSWORD=runbooks -e POSTGRES_DB=runbooks pgvector/pgvector:0.8.7-pg17 >/dev/null
+	MSYS_NO_PATHCONV=1 docker run -d --name kg-runbooks --network kg-runbooks -p 127.0.0.1:8009:8000 \
+	  --read-only --tmpfs /tmp --restart on-failure:10 \
+	  -e RUNBOOK_DSN=postgresql://runbooks:runbooks@kg-runbooks-db:5432/runbooks $(RUNBOOKS_IMAGE) >/dev/null
+	@echo "starting; ready when 'docker logs kg-runbooks' says Uvicorn running"
+
+runbooks-local-down:
+	docker rm -f kg-runbooks kg-runbooks-db >/dev/null 2>&1 || true
+	docker network rm kg-runbooks >/dev/null 2>&1 || true
+
+# Unit tests, then the retrieval evaluation (four setups, 40 labelled questions) against the
+# Postgres at RUNBOOK_DSN (default: the one make runbooks-local starts). Fails if the setup the
+# server uses drops below 0.9 section recall@5.
+runbooks-test:
+	cd runbook-mcp && $(PYTHON) -m pytest -q
+
+runbooks-eval:
+	cd runbook-mcp && RUNBOOK_DSN=$(RUNBOOK_DSN) $(PYTHON) -m runbook_mcp.evaluate --min-recall 0.9
