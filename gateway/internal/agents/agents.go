@@ -113,6 +113,16 @@ func Parse(data []byte) (*Registry, error) {
 }
 
 // LookupApprover returns the approver whose key hash matches key. Agent keys never match.
+// RoleOf returns an agent's role by name, or "" for a name the registry doesn't know.
+func (r *Registry) RoleOf(name string) string {
+	for _, a := range r.Agents {
+		if a.Name == name {
+			return a.Role
+		}
+	}
+	return ""
+}
+
 func (r *Registry) LookupApprover(key string) (string, bool) {
 	if len(key) < minKeyLen {
 		return "", false

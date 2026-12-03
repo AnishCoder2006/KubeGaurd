@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { Activity, ArrowUpRight, ClipboardCheck, FileClock, Fingerprint, LayoutGrid } from "lucide-react";
+import { Activity, ArrowUpRight, ClipboardCheck, FileClock, Fingerprint, LayoutGrid, ScrollText } from "lucide-react";
 import { Highlight, HighlightItem } from "@animate-ui/react/primitives/effects/highlight";
 import { Num, snappy } from "./motion";
 
@@ -12,6 +12,7 @@ const items = [
   { href: "/activity", label: "Live activity", icon: Activity },
   { href: "/approvals", label: "Approvals", icon: ClipboardCheck, count: "pending", tone: "bg-held text-ink" },
   { href: "/tools", label: "Tool pins", icon: Fingerprint, count: "quarantined", tone: "bg-deny text-white" },
+  { href: "/rules", label: "Rules", icon: ScrollText },
   { href: "/audit", label: "Audit log", icon: FileClock },
 ] as const;
 
