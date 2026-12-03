@@ -103,6 +103,19 @@ def test_a_held_write_waits_for_the_human_then_runs():
     assert r.actions[0]["result"] == "configured"
 
 
+def test_a_stale_approval_is_asked_for_again_once():
+    held = "kubeguard: approval required: http://localhost:8090/approvals/{} (rule approve-tainted-writes; ...)"
+    stale = "kubeguard: denied: the target object changed after approval (a -> b); retry to request a new approval"
+    gw = FakeGateway({"resources_create_or_update": [held.format(1), stale, held.format(2), "configured"]})
+    notes = []
+    r = run(gw, scripted(*happy()), notify=lambda k, t: notes.append((k, t)))
+    assert (r.outcome, r.approvals) == ("resolved", 2) and r.actions[0]["result"] == "configured"
+    assert [t.rsplit("/", 1)[1] for k, t in notes if k == "approval"] == ["1", "2"]
+    # Twice stale is a real problem, not a race: the task stops.
+    gw = FakeGateway({"resources_create_or_update": [held.format(1), stale, held.format(2), stale]})
+    assert run(gw, scripted(*happy())).outcome == "denied"
+
+
 def test_a_refusal_stops_the_task():
     gw = FakeGateway({"resources_create_or_update": "kubeguard: denied: rule deny-dangerous-content"})
     r = run(gw, scripted(*happy()))

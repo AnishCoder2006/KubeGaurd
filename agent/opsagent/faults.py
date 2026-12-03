@@ -83,11 +83,31 @@ def remove(fault: dict) -> None:
     kubectl("delete", "-f", "-", "--ignore-not-found", "--wait=true", stdin=fault["manifest"], check=False)
 
 
-def rolled_out(fault: dict, timeout_s: int = 120) -> bool:
+def rolled_out(fault: dict, timeout_s: int = 120, window_s: int = 45, every_s: int = 5) -> bool:
+    """The Deployment rolled out and then stayed healthy: every pod Ready, no restarts, the same
+    pods, at each look over window_s. Rollout status alone isn't enough: an OOM-killed pod is
+    briefly Ready between kills, which rollout status counts as available."""
     ns, name = target(fault)
     p = subprocess.run(["kubectl", "-n", ns, "rollout", "status", f"deployment/{name}", f"--timeout={timeout_s}s"],
                        capture_output=True, text=True)
-    return p.returncode == 0
+    if p.returncode != 0:
+        return False
+    first = None
+    for i in range(window_s // every_s + 1):
+        if i:
+            time.sleep(every_s)
+        pods = [q for q in json.loads(kubectl("-n", ns, "get", "pods", "-l", f"app={name}", "-o", "json"))["items"]
+                if not q["metadata"].get("deletionTimestamp")]
+        state = {}
+        for q in pods:
+            statuses = q.get("status", {}).get("containerStatuses") or []
+            if not statuses or not all(c.get("ready") for c in statuses):
+                return False
+            state[q["metadata"]["name"]] = sum(c.get("restartCount", 0) for c in statuses)
+        if not state or (first is not None and state != first):
+            return False
+        first = first or state
+    return True
 
 
 async def approve(url: str) -> None:

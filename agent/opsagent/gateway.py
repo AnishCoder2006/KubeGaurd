@@ -58,6 +58,12 @@ class Result:
         return self.text.startswith(DENIED)
 
     @property
+    def stale(self) -> bool:
+        """Approved, but the target changed before the retry: not a human's refusal; asking again
+        opens a new approval for the object as it is now."""
+        return self.denied and "retry to request a new approval" in self.text
+
+    @property
     def approval_url(self) -> str | None:
         if not self.text.startswith(APPROVAL):
             return None
