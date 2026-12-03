@@ -71,6 +71,12 @@ func Normalize(tool string, raw json.RawMessage) ([]Request, error) {
 		}
 	case "resources_create_or_update":
 		return ParseManifests(tool, str("resource"))
+	// The runbook search (runbook-mcp, Phase 3): reads of the team's own runbooks, nothing in the
+	// cluster. Kind "Runbook" is not a Kubernetes kind, so no cluster rule can match it by accident.
+	case "search_runbooks":
+		r.Verb, r.Kind = "list", "Runbook"
+	case "get_runbook":
+		r.Verb, r.Kind, r.Name = "get", "Runbook", str("runbook_id")
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownTool, tool)
 	}

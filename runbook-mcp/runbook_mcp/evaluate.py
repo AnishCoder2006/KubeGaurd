@@ -4,7 +4,10 @@ For each setup it reports recall@5 (the labelled section is among the top 5), MR
 1/rank of the labelled section, 0 when it isn't in the top 5), runbook@1 (the top hit is from the
 right runbook: what an agent opens with get_runbook) and the p50 and p95 latency of one search.
 
-    python -m runbook_mcp.evaluate [--out results.md]
+    python -m runbook_mcp.evaluate [--out results.md] [--min-recall 0.9]
+
+With --min-recall it exits non-zero when the setup the server uses (rerank) falls below that
+section recall@5: CI's guard against a change that makes retrieval worse.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--questions", type=Path, default=HERE / "eval" / "questions.yaml")
     p.add_argument("--out", type=Path, help="also write the table to this markdown file")
+    p.add_argument("--min-recall", type=float, help="fail when rerank's section recall@5 is below this")
     args = p.parse_args()
 
     index = Index(os.environ.get("RUNBOOK_DSN", "postgresql://runbooks:runbooks@localhost:5432/runbooks"))
@@ -67,6 +71,9 @@ def main() -> None:
     print(text)
     if args.out:
         args.out.write_text(text + "\n", encoding="utf-8")
+    served = next(r for r in rows if r["mode"] == "rerank")
+    if args.min_recall is not None and served["recall"] < args.min_recall:
+        raise SystemExit(f"rerank section recall@{K} {served['recall']:.2f} is below {args.min_recall}")
 
 
 if __name__ == "__main__":

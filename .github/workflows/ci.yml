@@ -77,6 +77,37 @@ jobs:
       - run: npm run build
         env: { NEXT_TELEMETRY_DISABLED: "1" }
 
+  # Phase 3: the runbook search's unit tests, then the retrieval evaluation (four setups, 40
+  # labelled questions) against Postgres with pgvector. Fails if the setup the server uses (hybrid
+  # plus rerank) drops below 0.9 section recall@5; the table goes on the run summary.
+  runbooks:
+    runs-on: ubuntu-latest
+    defaults:
+      run: { working-directory: runbook-mcp }
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg17
+        env: { POSTGRES_USER: runbooks, POSTGRES_PASSWORD: runbooks, POSTGRES_DB: runbooks }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U runbooks" --health-interval 2s --health-retries 30
+    env:
+      RUNBOOK_DSN: postgresql://runbooks:runbooks@localhost:5432/runbooks
+      FASTEMBED_CACHE_PATH: .fastembed # relative to runbook-mcp/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: runbook-mcp/pyproject.toml }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runbook-mcp/.fastembed
+          key: fastembed-bge-small-en-v1.5-bge-reranker-base-${{ hashFiles('runbook-mcp/pyproject.toml') }}
+      - run: pip install ".[test]"
+      - run: python -m pytest -q
+      - name: Retrieval evaluation
+        run: |
+          python -m runbook_mcp.evaluate --min-recall 0.9 --out retrieval.md
+          { echo "### Runbook retrieval (CI runner CPU)"; echo; cat retrieval.md; } >> "$GITHUB_STEP_SUMMARY"
+
   # Week 6: the chart lints and its bundled policies match policies/ (make chart-sync).
   chart:
     runs-on: ubuntu-latest
@@ -96,7 +127,7 @@ jobs:
   # on the pull request (and on every run's summary page).
   helm-suite:
     runs-on: ubuntu-latest
-    needs: [gateway, chart, console]
+    needs: [gateway, chart, console, runbooks]
     timeout-minutes: 50
     permissions:
       contents: read
@@ -121,11 +152,12 @@ jobs:
       - run: make cluster-setup
       # The whole deployment as it runs for real: the monitoring stack, then the gateway chart
       # plugged into it (ServiceMonitor, PrometheusRule, dashboard, traces to Tempo).
-      - name: make up (monitoring stack, gateway with monitoring, console; images built here and loaded into kind)
+      - name: make up (monitoring stack, gateway with monitoring, console, runbook search; images built here and loaded into kind)
         run: >-
           make up
           IMAGE_LOAD="kind load docker-image kubeguard-gateway:dev --name kubeguard"
           CONSOLE_IMAGE_LOAD="kind load docker-image kubeguard-console:dev --name kubeguard"
+          RUNBOOKS_IMAGE_LOAD="kind load docker-image kubeguard-runbooks:dev --name kubeguard"
       - run: make netpol-test
       - name: Replay suite against the in-cluster gateway
         run: make replay-incluster RESULTS=results.md
@@ -158,6 +190,7 @@ jobs:
           kubectl -n agent-gateway get pods,events
           kubectl -n agent-gateway logs deploy/kubeguard --tail=200 || true
           kubectl -n agent-gateway logs deploy/kubeguard-console --tail=100 || true
+          kubectl -n agent-gateway logs deploy/kubeguard-runbooks --all-containers --tail=100 || true
           kubectl -n monitoring get pods,events || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()

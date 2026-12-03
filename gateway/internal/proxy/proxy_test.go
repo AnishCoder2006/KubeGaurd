@@ -163,6 +163,7 @@ type opts struct {
 	maxOutput int
 	dropPin   string // leave this tool out of the reviewed pins
 	tel       *telemetry.Telemetry
+	runbooks  *fakeRunbookServer // a second upstream over Streamable HTTP (runbooks_test.go)
 }
 
 // start runs the real wiring from cmd/gateway against the fake upstream.
@@ -180,7 +181,7 @@ func startWith(t *testing.T, o opts) *harness {
 	reg, err := agents.Parse([]byte(`
 roles:
   viewer:   [pods_list_in_namespace, resources_get]
-  operator: [pods_list_in_namespace, resources_get, pods_delete, pods_exec, resources_scale, nodes_log, pods_log, not_upstream]
+  operator: [pods_list_in_namespace, resources_get, pods_delete, pods_exec, resources_scale, nodes_log, pods_log, not_upstream, search_runbooks, get_runbook]
 agents:
   - {name: op, role: operator, key_sha256: ` + hash(operatorKey) + `}
   - {name: view, role: viewer, key_sha256: ` + hash(viewerKey) + `}
@@ -208,6 +209,13 @@ approvers:
 	h.store = store
 	pinsFile := fakePins(t)
 	delete(pinsFile.Tools, o.dropPin)
+	var extra []Upstream
+	if o.runbooks != nil {
+		if pinsFile, err = pin.Merge(pinsFile, o.runbooks.pins(t)); err != nil {
+			t.Fatal(err)
+		}
+		extra = append(extra, Upstream{Name: "runbooks", Transport: &mcp.StreamableClientTransport{Endpoint: o.runbooks.url}})
+	}
 	pins, err := pin.NewStore(pinsFile, store.DB())
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +235,7 @@ approvers:
 	gw, err := New(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), cmd, Config{
 		Policy: pol, Audit: h.auditLog, Roles: reg.Roles, Approvals: mgr, Inspector: h.inspector,
 		Pins: pins, UntrustedTools: []string{"pods_log", "events_list"}, MaxOutputBytes: o.maxOutput,
-		Telemetry: o.tel,
+		Telemetry: o.tel, Extra: extra,
 	})
 	if err != nil {
 		t.Fatal(err)

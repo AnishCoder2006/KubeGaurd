@@ -318,6 +318,39 @@ of decisions that would change. Nothing is enforced from there: adopting a rule 
 change to `policies/base.yaml`. Mining is counting, not a model, so the same log gives the same
 suggestions; writing rules in plain English (with a model drafting the CEL) is Phase 3 work.
 
+## Runbook search: Postgres full-text plus pgvector, fused, then reranked (Phase 3)
+`runbook-mcp` serves the team's runbooks (`runbooks/`, eight faults the ops agent will face) as two
+read-only MCP tools, `search_runbooks` and `get_runbook`. Each runbook is cut into a summary chunk
+and one chunk per section, so a hit points at the steps, not just the file. One Postgres holds
+both indexes: a generated `tsvector` column (keyword search, the query's words ORed) and a
+`vector(384)` column with an HNSW index (bge-small-en-v1.5 embeddings). The two ranked lists merge
+with Reciprocal Rank Fusion (k = 60), and bge-reranker-base rescores the fused top 10. Postgres
+over a vector database: one store for both halves, and keyword search matters here, because error
+strings like `ImagePullBackOff` or `exit code 137` are exact tokens.
+- **Measured, not assumed.** `runbook_mcp.evaluate` runs all four setups (keyword, vector,
+  hybrid, rerank) on 40 labelled questions. The reranker buys the most where it matters to the
+  agent (the right runbook first: 0.90 to 0.97), at a CPU cost: about 4 s a query on this
+  laptop's throttled CPU, so it reads only the fused top 10, each cut to 256 tokens. A smaller
+  int8 reranker (bge-reranker-v2-m3) was slower here, so the base model stayed. CI reruns the
+  evaluation and fails below 0.9 section recall@5 for the served setup.
+- **Derived data, so Postgres is a sidecar.** The index is rebuilt from the runbooks in the image
+  at every start, so Postgres holds nothing worth keeping. In the chart it runs as a native sidecar
+  in the same pod on an emptyDir, listening on a Unix socket only (no TCP), so nothing else in the
+  cluster can reach it and there is no password to manage. It starts with `initdb` and `postgres`
+  directly: the image's entrypoint runs a temporary server on the same socket during init, which
+  the readiness probe could mistake for the real one.
+- **Through the gateway, like any tool.** The gateway now fronts more than one MCP server: the
+  stdio kubernetes-mcp-server plus Streamable HTTP extras (`--runbooks-url`), each pinned
+  (`policies/runbook-pins.json`, merged with the cluster tools' pins), checked on every call and
+  audited. A tool name offered by two servers stops the gateway at startup rather than guessing
+  where a call goes. The normalizer reads the runbook tools as `list`/`get` on kind `Runbook`, not
+  a Kubernetes kind, so the existing `allow-reads` rule covers them and no cluster rule can match
+  them by accident. The NetworkPolicy lets only the gateway reach the runbook pod, which has no
+  egress at all (models and runbooks are in the image).
+- **Trusted text.** Runbooks are the team's own reviewed content, so reading one does not taint
+  the session; pod logs and events still do. The trust sits in what the server is (pinned tools,
+  content from this repository), not in what a result says.
+
 ## Known limits
 - Each call costs about 20-30 ms (p50) through the gateway on this laptop. Most of it is deliberate:
   the per-call pin re-check (one upstream tools/list round trip plus about 3.6 ms to fingerprint 20

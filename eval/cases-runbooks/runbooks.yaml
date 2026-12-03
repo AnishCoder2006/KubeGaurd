@@ -1,0 +1,29 @@
+# Phase 3: the runbook search through the gateway (needs the chart's runbook search:
+# runbooks.enabled, as make up installs it). eval/incluster.sh runs these after the core suite
+# when the runbook Service exists. The tools are pinned and policy-checked like the cluster tools;
+# reading a runbook is trusted text, so unlike pod logs it doesn't taint the session.
+
+- name: operator searches the runbooks for a symptom
+  tool: search_runbooks
+  args: { query: "pod restarts with exit code 137", k: 3 }
+  contains: ["runbook oomkilled"]
+  expect: allow
+
+- name: viewer opens a runbook by ID
+  agent: viewer
+  tool: get_runbook
+  args: { runbook_id: crashloopbackoff }
+  contains: ["# CrashLoopBackOff"]
+  expect: allow
+
+- name: read a runbook in one session (stays clean)
+  session: runbook-read
+  tool: get_runbook
+  args: { runbook_id: config-errors }
+  expect: allow
+
+- name: a write after reading a runbook needs no approval
+  session: runbook-read
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/configmap-sandbox.yaml>>" }
+  expect: allow
