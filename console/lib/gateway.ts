@@ -5,7 +5,11 @@ import type {
   ApprovalRequest,
   ApprovalView,
   AuditEntry,
+  BacktestResult,
   GatewayInfo,
+  PolicyView,
+  RuleInfo,
+  Suggestions,
   Summary,
   ToolView,
   VerifyResult,
@@ -77,6 +81,18 @@ export const gateway = {
       body: new URLSearchParams({ csrf: view.csrf }).toString(),
     });
   },
+
+  policy: (key: string) => call<PolicyView>(key, "/api/v1/policy"),
+
+  suggestions: (key: string) => call<Suggestions>(key, "/api/v1/suggestions"),
+
+  // Replays a draft rule against past calls; the gateway changes nothing.
+  backtest: (key: string, draft: RuleInfo) =>
+    call<BacktestResult>(key, "/api/v1/backtest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    }),
 
   tools: async (key: string): Promise<ToolView[]> => (await call<ToolView[] | null>(key, "/tools")) ?? [],
 
