@@ -182,8 +182,12 @@ class Agent:
     async def _plan(self, task: str, report: Report) -> None:
         runbooks = ""
         if self.search and "search_runbooks" in self.gw.tools:
-            res = await self._tool("search_runbooks", {"query": task, "k": 3})
-            runbooks = f"Runbooks matching the task (search again later with the symptoms you find):\n{res}\n\n"
+            res = await self._gateway("search_runbooks", {"query": task, "k": 3}, {"search_runbooks"})
+            if res.error:  # the search is an aid: plan without it rather than give up
+                self.notify("note", f"runbook search failed, planning without it: {res.text[:160]}")
+            else:
+                runbooks = ("Runbooks matching the task (search again later with the symptoms you find):\n"
+                            f"{wrap('search_runbooks', res.text, self.budget.output_chars)}\n\n")
         self.messages.append({"role": "user", "content": PLAN.format(task=task, runbooks=runbooks)})
         msg = await self._llm([], "none")
         report.plan = (msg.get("content") or "").strip()
@@ -299,10 +303,6 @@ class Agent:
         self.budget.tool_calls += 1
         self.notify("tool", f"{name} {json.dumps(args)[:160]}")
         return await self.gw.call(name, args)
-
-    async def _tool(self, name: str, args: dict) -> str:
-        res = await self._gateway(name, args, {name})
-        return wrap(name, res.text, self.budget.output_chars)
 
     def _fit(self, tools: list[dict]) -> None:
         """Shorten the oldest tool results until the request fits context_tokens (estimated at 4

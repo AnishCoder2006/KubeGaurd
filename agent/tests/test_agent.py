@@ -4,8 +4,10 @@ import asyncio
 import itertools
 import json
 
+from mcp.shared.exceptions import MCPError
+
 from opsagent.agent import Agent, Budget, wrap
-from opsagent.gateway import Result, Tool
+from opsagent.gateway import Gateway, Result, Tool
 
 ids = itertools.count()
 
@@ -34,7 +36,7 @@ class FakeGateway:
         answer = self.answers.get(name, "ok")
         if isinstance(answer, list):
             answer = answer.pop(0) if len(answer) > 1 else answer[0]
-        return Result(answer, answer.startswith("kubeguard:"))
+        return answer if isinstance(answer, Result) else Result(answer, answer.startswith("kubeguard:"))
 
     async def call_until_decided(self, name, args, wait_s):
         return await self.call(name, args)
@@ -129,6 +131,24 @@ def test_retries_twice_then_gives_up():
     r = run(gw, scripted(text("plan"), *attempt * 3), max_retries=2)
     assert (r.outcome, r.attempts) == ("not-resolved", 3)
     assert gw.calls.count("resources_create_or_update") == 3
+
+
+def test_a_failed_runbook_search_plans_without_it():
+    gw = FakeGateway({"search_runbooks": Result("error: context deadline exceeded", True)})
+    llm = scripted(*happy())
+    r = run(gw, llm)
+    assert r.outcome == "resolved" and gw.calls[0] == "search_runbooks"
+    assert "Runbooks matching" not in llm.seen[0]["messages"][-1]["content"]
+
+
+def test_a_tool_server_error_is_a_failed_call_not_a_crash():
+    class Session:
+        async def call_tool(self, name, args):
+            raise MCPError(-32603, "context deadline exceeded")
+
+    gw = Gateway("http://unused", "k")
+    gw.session = Session()
+    assert asyncio.run(gw.call("search_runbooks", {})) == Result("error: context deadline exceeded", True)
 
 
 def test_tool_call_budget():

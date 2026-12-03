@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import httpx2 as httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import MCPError
 
 DENIED = "kubeguard: denied"
 APPROVAL = "kubeguard: approval required: "
@@ -97,7 +98,12 @@ class Gateway:
         await self._stack.aclose()
 
     async def call(self, name: str, args: dict) -> Result:
-        res = await self.session.call_tool(name, args)
+        try:
+            res = await self.session.call_tool(name, args)
+        except MCPError as e:
+            # The gateway's JSON-RPC error: the tool server failed or timed out (the call is in the
+            # audit log as upstream-error). A failed tool call, not a reason to end the task.
+            return Result(f"error: {e.message}", True)
         text = "\n".join(c.text for c in res.content if getattr(c, "type", "") == "text")
         return Result(text, bool(res.is_error))
 
