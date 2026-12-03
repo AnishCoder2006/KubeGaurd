@@ -51,3 +51,15 @@ def test_every_eval_label_names_a_real_section():
     assert len(questions) == 40
     missing = [q for q in questions if (q["runbook"], q["section"]) not in sections]
     assert not missing, missing
+
+
+def test_onnx_threads_follow_the_cpu_quota(monkeypatch):
+    from pathlib import Path
+
+    from runbook_mcp.index import cpu_threads
+
+    for cpu_max, want in [("200000 100000", 2), ("150000 100000", 2), ("50000 100000", 1), ("max 100000", None)]:
+        monkeypatch.setattr(Path, "read_text", lambda self, *a, v=cpu_max, **k: v)
+        assert cpu_threads() == want, cpu_max
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
+    assert cpu_threads() is None

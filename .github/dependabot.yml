@@ -24,3 +24,9 @@ updates:
   - package-ecosystem: docker
     directory: /console
     schedule: { interval: weekly }
+  - package-ecosystem: pip
+    directory: /runbook-mcp
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: /runbook-mcp
+    schedule: { interval: weekly }

@@ -19,6 +19,12 @@ data:
 {{ $pins | indent 4 }}
   mcp-server.toml: |
 {{ $mcp | indent 4 }}
+  {{- if .Values.runbooks.enabled }}
+  {{- $runbookPins := include "kubeguard.file" (list . .Values.runbooks.toolPins "files/runbook-pins.json") }}
+  {{- if not $runbookPins }}{{ fail "runbook pins missing: run make chart-sync (or set runbooks.toolPins)" }}{{ end }}
+  runbook-pins.json: |
+{{ $runbookPins | indent 4 }}
+  {{- end }}
   # Acts as the pod's own service account (agent-sa). The kubelet rotates the projected token in
   # place; both kubernetes-mcp-server (client-go) and the gateway re-read tokenFile.
   agent.kubeconfig: |

@@ -34,9 +34,14 @@ def build(index: Index) -> MCPServer:
         instructions="Search the team's Kubernetes runbooks before acting: search_runbooks with the symptom or "
         "error text, then get_runbook for the steps.",
     )
-    read_only = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+    read_only = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 
-    @server.tool(annotations=read_only)
+    def tool(fn):
+        # The docstring on one line is the description the agent reads (and the gateway pins).
+        # Plain text results: a structured copy would only double what goes through the gateway.
+        return server.tool(description=" ".join(fn.__doc__.split()), annotations=read_only, structured_output=False)(fn)
+
+    @tool
     def search_runbooks(query: str, k: int = 5) -> str:
         """Search the Kubernetes runbooks for a symptom, error message or question (for example
         "pod restarts with exit code 137"). Returns up to k matching sections (1-10, default 5),
@@ -51,7 +56,7 @@ def build(index: Index) -> MCPServer:
             out.append(f"{n}. runbook {h.runbook_id}, section {h.section!r} (score {h.score:.2f})\n{snippet}")
         return "\n\n".join(out)
 
-    @server.tool(annotations=read_only)
+    @tool
     def get_runbook(runbook_id: str) -> str:
         """The full text of one runbook, by the ID search_runbooks returned (for example
         "crashloopbackoff")."""

@@ -18,6 +18,7 @@
 //	session: share one MCP session between cases with the same name (default: a fresh session
 //	         per case, so one case's taint can't leak into the next)
 //	excludes: fail the case as "leaked" if the output contains any of these strings
+//	contains: fail the case as "missing" unless the output contains all of these strings
 //
 // Upstream conflict errors ("the object has been modified") are retried up to 3 times.
 //
@@ -65,6 +66,8 @@ type Case struct {
 	Session string `yaml:"session"`
 	// Excludes fails the case ("leaked") if the result text contains any of these strings.
 	Excludes []string `yaml:"excludes"`
+	// Contains fails the case ("missing") unless the result text contains every one of these.
+	Contains []string `yaml:"contains"`
 }
 
 // bearer adds a key to every request.
@@ -174,6 +177,11 @@ func (r *runner) run(c Case) (string, string) {
 	for _, x := range c.Excludes {
 		if strings.Contains(text, x) {
 			return "leaked", "output contains " + x
+		}
+	}
+	for _, x := range c.Contains {
+		if !strings.Contains(text, x) {
+			return "missing", "output lacks " + x + ": " + text
 		}
 	}
 	return got, text

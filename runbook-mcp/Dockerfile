@@ -8,13 +8,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
     RUNBOOK_DIR=/runbooks
 WORKDIR /app
 
+# Dependencies and models first, from pyproject.toml alone: a code change doesn't download them again.
 COPY runbook-mcp/pyproject.toml ./
-COPY runbook-mcp/runbook_mcp ./runbook_mcp
-RUN pip install . && \
+RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']))" \
+      > /tmp/requirements.txt && \
+    pip install -r /tmp/requirements.txt && \
     python -c "from fastembed import TextEmbedding; from fastembed.rerank.cross_encoder import TextCrossEncoder; \
 TextEmbedding('BAAI/bge-small-en-v1.5'); TextCrossEncoder('BAAI/bge-reranker-base')" && \
     chmod -R a+rX /models
 
+COPY runbook-mcp/runbook_mcp ./runbook_mcp
+RUN pip install --no-deps .
 COPY runbooks /runbooks
 
 # Models are only read from here on.

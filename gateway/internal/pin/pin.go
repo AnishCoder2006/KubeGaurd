@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,6 +100,24 @@ func LoadFile(path string) (*File, error) {
 		return nil, fmt.Errorf("tool pins: %w", err)
 	}
 	return &f, nil
+}
+
+// Merge combines the pins of several upstream servers into one (the gateway checks all of their
+// tools together). A tool pinned in two files is an error.
+func Merge(files ...*File) (*File, error) {
+	out := &File{Server: "merged", Tools: map[string]Pin{}}
+	var servers []string
+	for _, f := range files {
+		servers = append(servers, f.Server+"@"+f.Version)
+		for name, p := range f.Tools {
+			if _, dup := out.Tools[name]; dup {
+				return nil, fmt.Errorf("tool %s is pinned for two servers", name)
+			}
+			out.Tools[name] = p
+		}
+	}
+	out.Server = strings.Join(servers, ", ")
+	return out, nil
 }
 
 // NewFile builds a pins file from the current upstream tools (make pins).

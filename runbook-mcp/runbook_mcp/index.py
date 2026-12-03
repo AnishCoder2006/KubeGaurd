@@ -11,6 +11,7 @@ A search runs one of four setups, so the evaluation can compare them:
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 from dataclasses import dataclass
@@ -35,6 +36,20 @@ CANDIDATES = 20  # how many each method contributes before fusion
 RERANK_TOP = int(os.environ.get("RUNBOOK_RERANK_TOP", "10"))
 RERANK_TOKENS = 256
 RRF_K = 60
+
+
+def cpu_threads() -> int | None:
+    """ONNX Runtime threads: the container's CPU quota when it has one (cgroup v2), else its default
+    of one per CPU. Under a quota, one thread per host CPU gets paused by the kernel most of the
+    time: a search took 20 s in a 2-CPU pod on an 18-CPU node."""
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        return None if quota == "max" else max(1, math.ceil(int(quota) / int(period)))
+    except (OSError, ValueError):
+        return None
+
+
+THREADS = cpu_threads()
 MODES = ("keyword", "vector", "hybrid", "rerank")
 
 SCHEMA = f"""
@@ -108,13 +123,13 @@ class Index:
     def embedder(self):
         from fastembed import TextEmbedding
 
-        return TextEmbedding(EMBED_MODEL)
+        return TextEmbedding(EMBED_MODEL, threads=THREADS)
 
     @cached_property
     def reranker(self):
         from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-        model = TextCrossEncoder(RERANK_MODEL)
+        model = TextCrossEncoder(RERANK_MODEL, threads=THREADS)
         model.model.tokenizer.enable_truncation(max_length=RERANK_TOKENS)
         return model
 

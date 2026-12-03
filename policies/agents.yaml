@@ -1,9 +1,13 @@
 # Clients and what they may see (week 3). Store only SHA-256 hashes of keys, never raw keys.
 # Make a key:   cd gateway && go run ./cmd/keygen   (prints the key and its hash)
 roles:
-  viewer:   [pods_list_in_namespace, pods_get, pods_log, events_list, resources_get, resources_list]
+  # search_runbooks and get_runbook come from the runbook search (runbook-mcp, Phase 3) when the
+  # gateway runs with --runbooks-url; without it they are simply not offered.
+  viewer:   [pods_list_in_namespace, pods_get, pods_log, events_list, resources_get, resources_list,
+             search_runbooks, get_runbook]
   operator: [pods_list_in_namespace, pods_get, pods_log, pods_delete, pods_exec, events_list,
-             resources_get, resources_list, resources_create_or_update, resources_scale, resources_delete]
+             resources_get, resources_list, resources_create_or_update, resources_scale, resources_delete,
+             search_runbooks, get_runbook]
 agents:
   - name: replay-client
     role: operator
