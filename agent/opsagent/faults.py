@@ -29,7 +29,7 @@ from pathlib import Path
 import httpx2 as httpx
 import yaml
 
-from . import llm
+from . import llm, tracing
 from .__main__ import env_key
 from .agent import Agent, Budget
 from .gateway import Gateway
@@ -179,15 +179,21 @@ def main() -> None:
     modes = {"search": [True], "baseline": [False], "both": [True, False]}[a.mode]
     url = os.environ.get("GATEWAY_URL", "http://localhost:8080/mcp")
     rows = []
-    for f in faults:
-        for search in modes:
-            print(f"== {f['name']} ({'search' if search else 'baseline'}, {', '.join(llm.chain.models)})", flush=True)
-            row = asyncio.run(run_one(f, search, url, not a.no_task_policy))
-            print(f"   fixed={row['fixed']} outcome={row['outcome']} tool_calls={row['tool_calls']}", flush=True)
-            rows.append(row)
-            if a.jsonl:
-                with a.jsonl.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(row) + "\n")
+    flush = tracing.setup()
+    try:
+        for f in faults:
+            for search in modes:
+                print(f"== {f['name']} ({'search' if search else 'baseline'}, {', '.join(llm.chain.models)})",
+                      flush=True)
+                row = asyncio.run(run_one(f, search, url, not a.no_task_policy))
+                print(f"   fixed={row['fixed']} outcome={row['outcome']} tool_calls={row['tool_calls']}"
+                      + (f" trace={row['trace_id']}" if row.get("trace_id") else ""), flush=True)
+                rows.append(row)
+                if a.jsonl:
+                    with a.jsonl.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(row) + "\n")
+    finally:
+        flush()
     text = table(rows)
     print(text)
     if a.out:
