@@ -202,7 +202,9 @@ not run. The approver sees the agent, the rule, the normalized request and the d
 - **the identical call:** its call ID is an RFC 8785 canonical hash of the tool and arguments;
 - **one use;**
 - **10 minutes;**
-- **the same target state:** the target's `resourceVersion` is checked again on the retry.
+- **the same target state:** a hash of the target object without its status is checked again on
+  the retry, so a controller updating status doesn't void the approval but any change to the
+  object does.
 
 ### Tool pinning (rug-pull defence)
 The definition of every upstream tool (name, description, schema, annotations) is canonicalized
@@ -489,8 +491,6 @@ raw keys from `.env`: `CI_AGENT_KEY`, `CI_VIEWER_KEY`, `CI_APPROVER_KEY`.
 - **Unencrypted traffic.** The MCP endpoint and the approval page are plain HTTP; keep them on
   localhost or put TLS in front.
 - **High availability.** The in-cluster gateway is one replica (one audit log, one SQLite file).
-- **Approvals during a rollout.** An approval is bound to the target's resourceVersion, so a status
-  update by a controller makes it stale and the agent has to ask again.
 
 The full list, with reasons, is under "Known limits" in [docs/decisions.md](docs/decisions.md),
 which also records every design decision and the alternatives considered.
