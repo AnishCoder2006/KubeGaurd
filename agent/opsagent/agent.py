@@ -211,14 +211,21 @@ class Agent:
         if name == "no_fix":
             self._answer(call, "ok")
             raise Stop("no-fix", args.get("reason", ""))
-        res = await self._gateway(name, args, {t["function"]["name"] for t in self.write_tools})
-        if res.approval_url:
+        offered = {t["function"]["name"] for t in self.write_tools}
+        res = await self._gateway(name, args, offered)
+        for ask in range(2):  # a second ask only if the target changed after the first approval
+            if not res.approval_url:
+                break
             report.approvals += 1
             self.notify("approval", f"{name} is held for a human: {res.approval_url}")
             res = await self.gw.call_until_decided(name, args, self.approval_wait_s)
             if res.approval_url:
                 self._answer(call, wrap(name, res.text, self.budget.output_chars))
                 raise Stop("approval-timeout", f"nobody decided on {res.approval_url} in {self.approval_wait_s:.0f} s")
+            if not res.stale or ask == 1:
+                break
+            self.notify("stale", res.text)
+            res = await self._gateway(name, args, offered)
         report.actions.append({"tool": name, "args": args, "result": res.text[:300], "error": res.error})
         self._answer(call, wrap(name, res.text, self.budget.output_chars))
         self.notify("act", f"{name}: {res.text[:200]}")
