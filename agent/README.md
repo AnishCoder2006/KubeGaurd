@@ -26,9 +26,10 @@ A hand-written state machine, no agent framework:
 - **One MCP session per task,** so the gateway's session taint applies: after the agent reads logs
   or events, its writes need a human.
 
-The model is reached only through LiteLLM (`AGENT_MODEL`, default `groq/openai/gpt-oss-120b`). Groq's
-free tier allows 8,000 tokens a minute, which also caps one request, so three things keep requests
-small and spread out:
+The model is reached only through LiteLLM (`AGENT_MODEL`, default `gemini/gemini-3.5-flash`, any
+LiteLLM model works). The agent also runs on Groq (`groq/openai/gpt-oss-120b`), whose free tier
+allows 8,000 tokens a minute, which also caps one request, so three things keep requests small and
+spread out:
 - The model sees the first sentence of each tool description. The gateway still pins and checks
   the full definitions.
 - Older tool results shrink to fit about 5,500 tokens.
@@ -39,7 +40,7 @@ small and spread out:
 pip install -e "agent[test]"     # a venv on the D: drive: python -m venv agent/.venv
 make agent-test                  # unit tests: fake gateway, scripted model
 
-# Against the in-cluster gateway (make up), with KUBEGUARD_OPS_AGENT_KEY and GROQ_API_KEY in .env:
+# Against the in-cluster gateway (make up), with KUBEGUARD_OPS_AGENT_KEY and GEMINI_API_KEY in .env:
 kubectl -n agent-gateway port-forward svc/kubeguard 8080 8090 &
 python -m opsagent "the shop deployment in sandbox has no running pods; fix it" [--no-search]
 ```

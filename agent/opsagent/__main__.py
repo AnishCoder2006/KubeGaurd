@@ -3,8 +3,8 @@
     python -m opsagent "the shop deployment in sandbox isn't serving; fix it" [--no-search]
 
 Settings: KUBEGUARD_OPS_AGENT_KEY (the agent's gateway key), GATEWAY_URL (default
-http://localhost:8080/mcp), AGENT_MODEL (a LiteLLM model name, default groq/openai/gpt-oss-120b)
-and that provider's key (GROQ_API_KEY).
+http://localhost:8080/mcp), AGENT_MODEL (a LiteLLM model name, default gemini/gemini-3.5-flash)
+and that provider's key (GEMINI_API_KEY; GROQ_API_KEY for groq/ models).
 """
 
 from __future__ import annotations

@@ -20,3 +20,5 @@ eval/alerts/rendered-rules.yaml
 agent-results.md
 agent-runs.jsonl
 *.egg-info/
+agent-eval.log
+agent-runs-*.jsonl

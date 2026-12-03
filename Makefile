@@ -272,8 +272,8 @@ runbooks-eval:
 
 # --- Phase 3: the ops agent (agent/) -----------------------------------------------------------
 # Unit tests (fake gateway, scripted model), then the agent against planted faults through the
-# in-cluster gateway (needs make up; KUBEGUARD_OPS_AGENT_KEY, KUBEGUARD_APPROVER_KEY, GROQ_API_KEY).
-export KUBEGUARD_OPS_AGENT_KEY GROQ_API_KEY
+# in-cluster gateway (needs make up; KUBEGUARD_OPS_AGENT_KEY, KUBEGUARD_APPROVER_KEY, GEMINI_API_KEY).
+export KUBEGUARD_OPS_AGENT_KEY GROQ_API_KEY GEMINI_API_KEY AGENT_MODEL
 agent-test:
 	cd agent && $(PYTHON) -m pytest -q
 

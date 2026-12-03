@@ -31,4 +31,6 @@ def test_no_limit_never_waits():
 def test_retry_after_reads_the_providers_hint():
     assert retry_after(Exception("Rate limit reached ... Please try again in 7.5s. Need more")) == 8.0
     assert retry_after(Exception("Please try again in 1m2.25s")) == 62.75
+    assert retry_after(Exception('Quota exceeded... "retryDelay": "7s"')) == 7.5
+    assert retry_after(Exception("Please retry in 3.2s.")) == 3.7
     assert retry_after(Exception("rate limited")) == 15.0

@@ -5,7 +5,7 @@
 # human, check the rollout, clean up. With and without the runbook search.
 #
 #   make agent-eval [FAULTS="image-typo oom"] [MODE=both|search|baseline]
-#   (needs KUBEGUARD_OPS_AGENT_KEY, KUBEGUARD_APPROVER_KEY and the model's key, e.g. GROQ_API_KEY)
+#   (needs KUBEGUARD_OPS_AGENT_KEY, KUBEGUARD_APPROVER_KEY and the model's key, e.g. GEMINI_API_KEY)
 set -euo pipefail
 
 NS="${HELM_NS:-agent-gateway}"
