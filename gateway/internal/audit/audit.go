@@ -30,6 +30,7 @@ type Entry struct {
 	Redactions    int                 `json:"redactions,omitempty"`  // secret-looking values masked in the output
 	Truncated     bool                `json:"truncated,omitempty"`   // output cut at the size cap
 	TraceID       string              `json:"trace_id,omitempty"`    // OpenTelemetry trace of the call, when tracing is on
+	TaskPolicy    string              `json:"task_policy,omitempty"` // hash of the session's task policy (week 9)
 	Prev          string              `json:"prev"`
 	Hash          string              `json:"hash"`
 }

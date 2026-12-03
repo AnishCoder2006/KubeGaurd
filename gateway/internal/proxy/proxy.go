@@ -42,7 +42,7 @@ import (
 
 // Inspection is what the gateway learned about a call's targets before running it.
 type Inspection struct {
-	ResourceVersion string // target object(s) right now; part of the approval call ID
+	ResourceVersion string // target object(s) right now, without their status; part of the approval call ID
 	Detail          string // shown to the approver (dry-run diff)
 	Rejected        string // non-empty: Kubernetes refused the change; deny with this message
 }
@@ -86,7 +86,7 @@ type Upstream struct {
 type Gateway struct {
 	upstreams []*mcp.ClientSession          // the child process first, then Extra
 	route     map[string]*mcp.ClientSession // tool name -> the server that offers it
-	servers   map[string]*mcp.Server // one per role, holding only that role's tools
+	servers   map[string]*mcp.Server        // one per role, holding only that role's tools
 	roles     map[string][]string
 	policy    *policy.Engine
 	audit     *audit.Log
@@ -107,6 +107,8 @@ type Gateway struct {
 	maxOutput   int
 	taintMu     sync.Mutex
 	tainted     map[string]time.Time // MCP session ID -> when it was tainted
+	taskMu      sync.Mutex
+	tasks       map[string]boundTask // MCP session ID -> its task policy (week 9)
 
 	tel *telemetry.Telemetry
 }
@@ -135,6 +137,7 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 		untrusted:   map[string]bool{},
 		maxOutput:   cfg.MaxOutputBytes,
 		tainted:     map[string]time.Time{},
+		tasks:       map[string]boundTask{},
 		tel:         cfg.Telemetry,
 	}
 	if g.tel == nil {
@@ -195,6 +198,10 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 	for _, t := range tools {
 		upstreamTools[t.Name] = t
 	}
+	if _, clash := upstreamTools[TaskPolicyTool]; clash {
+		_ = g.Close()
+		return nil, fmt.Errorf("an upstream server offers %q, the gateway's own tool", TaskPolicyTool)
+	}
 	if err := g.checkPins(ctx, tools); err != nil {
 		_ = g.Close() // the pins error is the one to report
 		return nil, err
@@ -211,6 +218,9 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 			s.AddTool(t, g.handle(name))
 			exposed = append(exposed, name)
 		}
+		// Every role may narrow its own session with a task policy over the tools it holds.
+		s.AddTool(taskPolicyToolFor(cfg.Policy.TaskNamespaces), g.setTaskPolicy(role, slices.Clone(exposed)))
+		exposed = append(exposed, TaskPolicyTool)
 		s.AddReceivingMiddleware(g.traceRequests, g.rateLimit, g.refuseUnlisted(exposed, missing))
 		g.servers[role] = s
 		log.Info("role tools", "role", role, "exposed", len(exposed), "not_offered_by_upstream", missing)
@@ -407,6 +417,10 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 			return refuse(policy.Deny, "normalize", "denied", Denied("could not work out what this call does: "+err.Error()))
 		}
 		entry.Requests = reqs
+		task := g.taskPolicy(sessionID)
+		if task != nil {
+			entry.TaskPolicy = task.Hash
+		}
 
 		_, policySpan := g.tel.Tracer.Start(ctx, "kubeguard.policy")
 		decision, rule := g.policy.Decide(reqs, map[string]any{
@@ -420,6 +434,13 @@ func (g *Gateway) handle(name string) mcp.ToolHandler {
 		case policy.Approve, policy.Allow:
 		default:
 			return refuse(policy.Deny, "unknown-decision", "denied", Denied("unknown policy decision"))
+		}
+		// The session's task policy can only narrow: a call the base policy allows or holds must
+		// also match one of the task's grants (week 9).
+		if task != nil {
+			if ok, why := task.Allows(reqs); !ok {
+				return refuse(policy.Deny, "task-policy", "denied", Denied(why))
+			}
 		}
 
 		// Every write (and every call sent for approval) is dry-run first, as agent-sa. If Kubernetes

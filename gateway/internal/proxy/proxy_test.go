@@ -327,9 +327,11 @@ func TestRolesSeeOnlyTheirTools(t *testing.T) {
 	h := start(t)
 	ctx := context.Background()
 	for key, want := range map[string][]string{
-		viewerKey: {"pods_list_in_namespace", "resources_get"},
+		// set_task_policy is the gateway's own tool, offered to every role.
+		viewerKey: {"pods_list_in_namespace", "resources_get", "set_task_policy"},
 		// not_upstream is in the role but the upstream doesn't offer it, so it isn't listed.
-		operatorKey: {"nodes_log", "pods_delete", "pods_exec", "pods_list_in_namespace", "pods_log", "resources_get", "resources_scale"},
+		operatorKey: {"nodes_log", "pods_delete", "pods_exec", "pods_list_in_namespace", "pods_log", "resources_get",
+			"resources_scale", "set_task_policy"},
 	} {
 		cs, err := h.connect(t, key)
 		if err != nil {

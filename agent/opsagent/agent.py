@@ -17,7 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from .gateway import TRUSTED_TOOLS, Gateway, Result
+from . import policy_writer
+from .gateway import TASK_POLICY_TOOL, TRUSTED_TOOLS, Gateway, Result
 
 SYSTEM = """You are an SRE agent fixing one problem in a Kubernetes cluster. You act only through the
 tools offered; a policy gateway checks every call, may refuse it, or may hold it for a human.
@@ -120,6 +121,8 @@ class Report:
     actions: list[dict] = field(default_factory=list)
     approvals: int = 0
     attempts: int = 0
+    # The task policy: the rule the writer produced, whether the gateway bound it, and its answer.
+    task_policy: dict = field(default_factory=dict)
     seconds: float = 0.0
     budget: Budget = field(default_factory=Budget)
 
@@ -127,7 +130,8 @@ class Report:
         b = self.budget
         return {"task": self.task, "outcome": self.outcome, "detail": self.detail, "plan": self.plan,
                 "diagnosis": self.diagnosis, "actions": self.actions, "approvals": self.approvals,
-                "attempts": self.attempts, "seconds": round(self.seconds, 1), "tool_calls": b.tool_calls,
+                "attempts": self.attempts, "task_policy": self.task_policy,
+                "seconds": round(self.seconds, 1), "tool_calls": b.tool_calls,
                 "llm_calls": b.llm_calls, "prompt_tokens": b.prompt_tokens,
                 "completion_tokens": b.completion_tokens, "cost_usd": round(b.cost_usd, 5)}
 
@@ -141,12 +145,13 @@ Notify = Callable[[str, str], None]
 class Agent:
     def __init__(self, gateway: Gateway, complete: Complete, *, search: bool = True, budget: Budget | None = None,
                  max_retries: int = 2, approval_wait_s: float = 600, settle_s: float = 20,
-                 notify: Notify = lambda kind, text: None):
-        self.gw, self.complete, self.search = gateway, complete, search
+                 task_policy: bool = True, notify: Notify = lambda kind, text: None):
+        self.gw, self.complete, self.search, self.task_policy = gateway, complete, search, task_policy
         self.budget = budget or Budget()
         self.max_retries, self.approval_wait_s, self.settle_s = max_retries, approval_wait_s, settle_s
         self.notify = notify
-        tools = [t for t in gateway.tools.values() if search or t.name not in TRUSTED_TOOLS]
+        tools = [t for t in gateway.tools.values()
+                 if t.name != TASK_POLICY_TOOL and (search or t.name not in TRUSTED_TOOLS)]
         self.read_tools = [t.spec() for t in tools if t.read_only]
         self.write_tools = [t.spec() for t in tools if not t.read_only]
         self.messages: list[dict] = [{"role": "system", "content": SYSTEM}]
@@ -155,6 +160,8 @@ class Agent:
         report = Report(task=task, budget=self.budget)
         start = time.monotonic()
         try:
+            if self.task_policy and TASK_POLICY_TOOL in self.gw.tools:
+                await self._bind_policy(task, report)
             await self._plan(task, report)
             extra = ""
             while True:
@@ -280,16 +287,37 @@ class Agent:
             if result is not None:
                 return result
 
-    async def _llm(self, tools: list[dict], tool_choice: str) -> dict:
+    async def _bind_policy(self, task: str, report: Report) -> None:
+        """Before anything else in the session: have the writer turn the request into a task
+        policy and bind it at the gateway. A rule the gateway refuses leaves the base policy alone,
+        as the plan says; the report shows which happened."""
         if why := self.budget.spent():
             raise Stop("budget", why)
-        self._fit(tools)
-        msg, prompt, completion, cost = await self.complete(self.messages, tools, tool_choice)
+        tools = {n: t for n, t in self.gw.tools.items() if self.search or n not in TRUSTED_TOOLS}
+        rule, usage = await policy_writer.write(task, tools, self.complete)
+        self._spend(*usage)
+        if not rule:
+            report.task_policy = {"bound": False, "detail": "the writer returned no policy"}
+            self.notify("policy", "no task policy written; the base policy alone applies")
+            return
+        self.budget.tool_calls += 1
+        res = await self.gw.call(TASK_POLICY_TOOL, {"rule": rule})
+        report.task_policy = {"rule": rule, "bound": not res.denied, "detail": res.text[:600]}
+        self.notify("policy", res.text[:300])
+
+    def _spend(self, prompt: int, completion: int, cost: float) -> None:
         b = self.budget
         b.llm_calls += 1
         b.prompt_tokens += prompt
         b.completion_tokens += completion
         b.cost_usd += cost
+
+    async def _llm(self, tools: list[dict], tool_choice: str) -> dict:
+        if why := self.budget.spent():
+            raise Stop("budget", why)
+        self._fit(tools)
+        msg, prompt, completion, cost = await self.complete(self.messages, tools, tool_choice)
+        self._spend(prompt, completion, cost)
         self.messages.append(msg)
         return msg
 

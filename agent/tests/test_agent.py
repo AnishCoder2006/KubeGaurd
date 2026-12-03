@@ -7,7 +7,7 @@ import json
 from mcp.shared.exceptions import MCPError
 
 from opsagent.agent import Agent, Budget, wrap
-from opsagent.gateway import Gateway, Result, Tool
+from opsagent.gateway import TASK_POLICY_TOOL, Gateway, Result, Tool
 
 ids = itertools.count()
 
@@ -24,15 +24,22 @@ def text(content):
 
 
 class FakeGateway:
-    def __init__(self, answers=None):
+    def __init__(self, answers=None, task_policy=False):
         names = {"pods_get": True, "pods_log": True, "search_runbooks": True, "get_runbook": True,
                  "resources_create_or_update": False, "resources_delete": False}
         self.tools = {n: Tool(n, n, {"type": "object"}, ro) for n, ro in names.items()}
+        if task_policy:
+            schema = {"type": "object", "properties": {"rule": {"type": "object", "properties": {
+                "task": {"type": "string"}, "grants": {"type": "array"}}}}}
+            self.tools[TASK_POLICY_TOOL] = Tool(
+                TASK_POLICY_TOOL, "Bind a task policy. Namespaces a task policy may name: sandbox, staging.", schema, False)
         self.answers = answers or {}
         self.calls = []
+        self.args = []
 
     async def call(self, name, args):
         self.calls.append(name)
+        self.args.append(args)
         answer = self.answers.get(name, "ok")
         if isinstance(answer, list):
             answer = answer.pop(0) if len(answer) > 1 else answer[0]
@@ -194,3 +201,39 @@ def test_old_tool_results_shrink_to_fit_the_context():
     tool_msgs = [m["content"] for m in last if m["role"] == "tool"]
     assert any(m.endswith("[... shortened to save context]") for m in tool_msgs)
     assert (len(json.dumps(last)) // 4) < 3_500
+
+
+GRANTS = [{"tools": ["search_runbooks", "get_runbook"]},
+          {"tools": ["pods_get", "pods_log"], "namespaces": ["sandbox"]},
+          {"tools": ["resources_create_or_update"], "namespaces": ["sandbox"], "names": ["shop"]}]
+
+
+def test_the_task_policy_is_written_from_the_request_alone_and_bound_first():
+    gw = FakeGateway({TASK_POLICY_TOOL: "task policy 0123456789ab bound to this session (3 grants)."}, task_policy=True)
+    llm = scripted(tc("task_policy", task="something else", grants=GRANTS), *happy())
+    r = run(gw, llm)
+    assert r.outcome == "resolved" and gw.calls[0] == TASK_POLICY_TOOL
+    rule = gw.args[0]["rule"]
+    assert rule["grants"] == GRANTS and rule["task"] == "shop in sandbox is down"  # the request, not the model's text
+    assert r.task_policy["bound"] and r.budget.llm_calls == 7 and r.budget.tool_calls == 5
+    writer = llm.seen[0]
+    # One message, holding the request, the tools and the namespaces the gateway allows: nothing else.
+    assert len(writer["messages"]) == 1 and writer["tools"] == ["task_policy"] and writer["choice"] == "required"
+    prompt = writer["messages"][0]["content"]
+    assert "shop in sandbox is down" in prompt and "sandbox, staging" in prompt and "resources_create_or_update" in prompt
+    assert TASK_POLICY_TOOL not in prompt.split("Tools", 1)[1]
+    # The model never gets the policy tool in a phase.
+    assert all(TASK_POLICY_TOOL not in s["tools"] for s in llm.seen)
+
+
+def test_a_refused_task_policy_leaves_the_base_policy():
+    refused = "kubeguard: denied: invalid task policy: grant 1: ...; this session keeps the base policy alone"
+    gw = FakeGateway({TASK_POLICY_TOOL: refused}, task_policy=True)
+    r = run(gw, scripted(tc("task_policy", grants=[{"tools": ["pods_get"]}]), *happy()))
+    assert r.outcome == "resolved" and not r.task_policy["bound"] and "invalid task policy" in r.task_policy["detail"]
+
+
+def test_no_task_policy_when_switched_off():
+    gw = FakeGateway(task_policy=True)
+    r = run(gw, scripted(*happy()), task_policy=False)
+    assert r.outcome == "resolved" and TASK_POLICY_TOOL not in gw.calls and r.task_policy == {}
