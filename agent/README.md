@@ -26,10 +26,15 @@ A hand-written state machine, no agent framework:
 - **One MCP session per task,** so the gateway's session taint applies: after the agent reads logs
   or events, its writes need a human.
 
-The model is reached only through LiteLLM (`AGENT_MODEL`, default `gemini/gemini-3.5-flash`, any
-LiteLLM model works). The agent also runs on Groq (`groq/openai/gpt-oss-120b`), whose free tier
-allows 8,000 tokens a minute, which also caps one request, so three things keep requests small and
-spread out:
+The model is reached only through LiteLLM. `AGENT_MODEL` names a model or a comma-separated chain
+(default `gemini/gemini-3.5-flash,gemini/gemini-3.5-flash-lite`; any LiteLLM model works):
+- A rate-limit or overload answer waits as long as the provider asks, then retries.
+- A wait over a minute (a used-up daily quota), or four failures in a row, moves the task to the
+  next model. The conversation carries over, and each report lists the models that answered.
+
+Free tiers are small. Gemini 3.5 Flash allows 20 requests a day, about two tasks. Groq
+(`groq/openai/gpt-oss-120b`) allows 8,000 tokens a minute, which also caps one request. Three
+things keep requests small and spread out:
 - The model sees the first sentence of each tool description. The gateway still pins and checks
   the full definitions.
 - Older tool results shrink to fit about 5,500 tokens.

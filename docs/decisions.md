@@ -351,6 +351,38 @@ strings like `ImagePullBackOff` or `exit code 137` are exact tokens.
   the session; pod logs and events still do. The trust sits in what the server is (pinned tools,
   content from this repository), not in what a result says.
 
+## Ops agent: a hand-written state machine, a client of the gateway like any other (Phase 3)
+`agent/opsagent` takes a problem as a person would report it and runs plan, gather, act, verify,
+report. It is about 630 lines of Python (plus the fault harness) with no agent framework. The phases are the point of the
+design, and a framework would hide them:
+- **Each phase offers only its own tools.** Gather and verify get the gateway's read-only tools.
+  Act gets the write tools and runs exactly one change. A tool the phase doesn't offer is refused
+  in the agent before it reaches the gateway. The gateway's policy is still the real boundary;
+  this keeps a confused model from wasting the gateway's time.
+- **Control tools end each phase:** `diagnosis` (a cause and an exact fix), `no_fix`, `wait` and
+  `verdict`. They make the model state its conclusion in a fixed shape the report can show, instead
+  of prose to parse.
+- **A held write is a pause, not a failure.** The agent prints the approval URL and retries the
+  identical call until a human decides; the gateway returns the same pending approval for the same
+  call. A refusal ends the task, and the prompt tells the model not to look for another way.
+- **One MCP session per task,** so the gateway's taint rule applies to the agent's own reads:
+  after it reads logs or events, its writes need a human.
+- **Cluster output is data.** Every result is cut to 2,500 characters and wrapped as
+  `trust="untrusted"`, and an embedded closing tag is escaped, so a log line can't end the wrapper
+  early. Runbooks are the only `trusted` results.
+- **Budgets:** 15 gateway calls and 60,000 tokens per task, and at most two retries from verify
+  back to gather. Older tool results shrink to keep the context near 5,500 tokens.
+- **The model is behind LiteLLM, as a chain.** Free tiers are small and flaky: Gemini 3.5 Flash
+  allows 20 requests a day, and its overload errors (503) came in bursts during the evaluation.
+  Groq allows 8,000 tokens a minute. A provider wait over a minute moves the task to the next model
+  in `AGENT_MODEL`, and the conversation carries over, because tool-call IDs (Gemini embeds its
+  thought signatures in them) are opaque strings to the next provider. Groq requests are paced on
+  a one-minute window. Each report lists the models that answered, so a result is never credited
+  to the wrong model.
+- **Judged by the cluster, not by the agent.** The fault harness (`make agent-eval`) plants each
+  fault as cluster admin, approves held writes as the on-call human would, and counts a run as
+  fixed only if the Deployment really rolls out, whatever the agent reported.
+
 ## Known limits
 - Each call costs about 20-30 ms (p50) through the gateway on this laptop. Most of it is deliberate:
   the per-call pin re-check (one upstream tools/list round trip plus about 3.6 ms to fingerprint 20
