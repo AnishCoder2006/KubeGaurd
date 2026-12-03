@@ -49,7 +49,9 @@ The target's version is a hash of the object without its status (and without the
 diff strips). It started as `metadata.resourceVersion`, which every status update bumps: in the
 ops agent's evaluation a crash-looping Deployment's status changed between the approval and the
 retry, so an approved memory fix was refused as stale. The hash changes only when what the object
-says changes, which is what the approver approved.
+says changes, which is what the approver approved. It also covers the object's uid and generation:
+the first version without them refused a legitimate request as "already used" when the evaluation
+re-planted an identical Deployment minutes after an approval had been spent on the old one.
 Every step is audited (`approval-required`, `approval-pending`, `approved` /
 `rejected-by-approver` with the approver's name, `forwarded` with rule `<rule>+approval-used`,
 and each refusal).

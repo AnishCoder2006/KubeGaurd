@@ -206,6 +206,11 @@ func TestVersionIgnoresStatusButNotSpec(t *testing.T) {
 	for name, changed := range map[string]string{
 		"spec":       strings.Replace(deployment, `"replicas":2}`, `"replicas":3}`, 1),
 		"annotation": strings.Replace(deployment, `"team":"web"`, `"team":"ops"`, 1),
+		// Deleted and created again with the same content: an approval spent on the old one
+		// must not count for it (found when a planted fault was re-planted between runs).
+		"re-created": strings.Replace(deployment, `"uid":"u-1"`, `"uid":"u-2"`, 1),
+		// Changed and changed back: same content, a later generation.
+		"reverted": strings.Replace(deployment, `"generation":3`, `"generation":5`, 1),
 	} {
 		if got := version(t, changed); got == base {
 			t.Errorf("%s change kept the version %s", name, base)
