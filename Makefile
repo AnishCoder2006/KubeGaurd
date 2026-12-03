@@ -30,7 +30,7 @@ EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 	chart-sync chart-lint image image-load helm-install helm-uninstall replay-incluster audit-incluster netpol-test observe observe-down bench \
 	monitoring monitoring-down helm-install-monitored grafana monitoring-check alerts-test \
 	console-image console-image-load up console console-e2e \
-	runbook-pins runbooks-image runbooks-image-load runbooks-local runbooks-local-down runbooks-test runbooks-eval
+	runbook-pins runbooks-image runbooks-image-load runbooks-local runbooks-local-down runbooks-test runbooks-eval agent-test agent-eval
 
 # Laptop: create a k3d cluster, then the same setup CI runs on kind.
 cluster: cluster-create cluster-setup agent-kubeconfig
@@ -269,3 +269,13 @@ runbooks-test:
 
 runbooks-eval:
 	cd runbook-mcp && RUNBOOK_DSN=$(RUNBOOK_DSN) $(PYTHON) -m runbook_mcp.evaluate --min-recall 0.9
+
+# --- Phase 3: the ops agent (agent/) -----------------------------------------------------------
+# Unit tests (fake gateway, scripted model), then the agent against planted faults through the
+# in-cluster gateway (needs make up; KUBEGUARD_OPS_AGENT_KEY, KUBEGUARD_APPROVER_KEY, GROQ_API_KEY).
+export KUBEGUARD_OPS_AGENT_KEY GROQ_API_KEY
+agent-test:
+	cd agent && $(PYTHON) -m pytest -q
+
+agent-eval:
+	bash ./eval/agent-eval.sh
