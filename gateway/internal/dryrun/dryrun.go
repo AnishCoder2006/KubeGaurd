@@ -292,15 +292,20 @@ func Diff(name string, before, after map[string]any) string {
 	return d
 }
 
-// Version identifies what an object says, not when it was last written: a hash of the object
-// after Strip, so without its status. resourceVersion would change with every status update, and
-// a crash-looping Deployment's status changes every few seconds, so an approval bound to it could
-// never be used. "" for an object that doesn't exist yet.
+// Version identifies this object and what it says, not when it was last written: a hash of the
+// object after Strip (so without its status), its uid and its generation. resourceVersion would
+// change with every status update, and a crash-looping Deployment's status changes every few
+// seconds, so an approval bound to it could never be used. The uid and generation keep a
+// re-created or reverted object from looking like the one an earlier approval was spent on.
+// "" for an object that doesn't exist yet.
 func Version(obj map[string]any) string {
 	if obj == nil {
 		return ""
 	}
-	b, err := json.Marshal(Strip(obj)) // map keys come out sorted, so equal objects hash equally
+	meta, _ := obj["metadata"].(map[string]any)
+	b, err := json.Marshal(map[string]any{ // map keys come out sorted, so equal objects hash equally
+		"object": Strip(obj), "uid": meta["uid"], "generation": meta["generation"],
+	})
 	if err != nil {
 		return ""
 	}
