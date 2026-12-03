@@ -1,8 +1,9 @@
-"""The model, reached only through LiteLLM (any provider by model name; Groq by default).
+"""The model, reached only through LiteLLM (any provider by model name; Gemini Flash by default).
 
-Free tiers cap tokens a minute (Groq: 8,000 for every chat model), so requests are paced: a request
-waits until the tokens sent in the last minute plus its own estimate fit under AGENT_TPM. A rate-limit
-answer that slips through waits as long as the provider says, then retries.
+Some free tiers cap tokens a minute (Groq: 8,000 for every chat model), so for those requests are
+paced: a request waits until the tokens sent in the last minute plus its own estimate fit under
+AGENT_TPM. A rate-limit or overload answer that slips through waits as long as the provider says
+(or 15 s), then retries.
 """
 
 from __future__ import annotations
@@ -16,8 +17,11 @@ from collections import deque
 
 import litellm
 
-DEFAULT_MODEL = "groq/openai/gpt-oss-120b"
-MAX_COMPLETION = 1_500  # tokens one reply may use; also counted when pacing
+DEFAULT_MODEL = "gemini/gemini-3.5-flash"
+RETRYABLE = (litellm.RateLimitError, litellm.ServiceUnavailableError, litellm.InternalServerError)
+# Settings a model doesn't take (Gemini 3 refuses temperature) are dropped rather than failing.
+litellm.drop_params = True
+MAX_COMPLETION = 4_096  # tokens one reply may use, thinking included (Gemini); counted when pacing
 
 
 def model_name() -> str:
@@ -58,9 +62,14 @@ pacer = Pacer(tpm_limit())
 
 
 def retry_after(err: Exception) -> float:
-    """Seconds the provider asked us to wait ("Please try again in 7.5s" / "in 1m2.3s")."""
-    m = re.search(r"try again in (?:(\d+)m)?([\d.]+)s", str(err))
-    return (int(m.group(1) or 0) * 60 + float(m.group(2)) + 0.5) if m else 15.0
+    """Seconds the provider asked us to wait: Groq's "try again in 7.5s" / "in 1m2.3s", Gemini's
+    "retry in 7.2s" or "retryDelay": "7s"; 15 s when it doesn't say."""
+    m = re.search(r'(?:try again|retry) in (?:(\d+)m)?([\d.]+)s|"retryDelay": "(\d+)s"', str(err))
+    if not m:
+        return 15.0
+    if m.group(3):
+        return float(m.group(3)) + 0.5
+    return int(m.group(1) or 0) * 60 + float(m.group(2)) + 0.5
 
 
 async def complete(messages: list[dict], tools: list[dict], tool_choice: str) -> tuple[dict, int, int, float]:
@@ -75,7 +84,7 @@ async def complete(messages: list[dict], tools: list[dict], tool_choice: str) ->
                 tool_choice=tool_choice if tools else None, temperature=0, max_tokens=MAX_COMPLETION,
             )
             break
-        except litellm.RateLimitError as e:
+        except RETRYABLE as e:
             pacer.record(estimate)
             if attempt == 5:
                 raise
