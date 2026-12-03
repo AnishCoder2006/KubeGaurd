@@ -5,7 +5,7 @@
 # The build runs once on the build host (the standalone output is plain JavaScript); the runtime
 # stage is per target platform (linux/amd64, linux/arm64).
 
-FROM --platform=$BUILDPLATFORM node:22-alpine AS build
+FROM --platform=$BUILDPLATFORM node:25-alpine AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json package-lock.json ./
