@@ -14,6 +14,8 @@ import (
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/normalize"
 )
 
+const webPod = `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"sandbox","resourceVersion":"77","uid":"x"},"spec":{"containers":[{"name":"c","image":"busybox"}]},"status":{"phase":"Running"}}`
+
 const deployment = `{"apiVersion":"apps/v1","kind":"Deployment",
  "metadata":{"name":"api","namespace":"prod-demo","resourceVersion":"500","uid":"u-1","generation":3,
   "creationTimestamp":"2026-12-01T00:00:00Z","managedFields":[{"manager":"kubectl"}],
@@ -54,7 +56,7 @@ func fakeAPI(t *testing.T) (*Inspector, *[]string) {
 		case "PATCH /apis/apps/v1/namespaces/prod-demo/deployments/api/scale":
 			_, _ = w.Write([]byte(`{"kind":"Scale","spec":{"replicas":0}}`))
 		case "GET /api/v1/namespaces/sandbox/pods/web":
-			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"sandbox","resourceVersion":"77","uid":"x"},"spec":{"containers":[{"name":"c","image":"busybox"}]},"status":{"phase":"Running"}}`))
+			_, _ = w.Write([]byte(webPod))
 		case "DELETE /api/v1/namespaces/sandbox/pods/web":
 			_, _ = w.Write([]byte(`{}`))
 		case "PATCH /api/v1/namespaces/sandbox/pods/bad":
@@ -86,7 +88,7 @@ func TestScaleShowsReplicaChange(t *testing.T) {
 	in, writes := fakeAPI(t)
 	rv, detail, rej := inspect(t, in, "resources_scale",
 		`{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod-demo","name":"api","scale":0}`)
-	if rej != "" || !strings.Contains(detail, "replicas: 2 → 0") || rv != "Deployment prod-demo/api@500" {
+	if rej != "" || !strings.Contains(detail, "replicas: 2 → 0") || rv != "Deployment prod-demo/api@"+version(t, deployment) {
 		t.Fatalf("rv=%q detail=%q rejected=%q", rv, detail, rej)
 	}
 	if len(*writes) != 1 || !strings.Contains((*writes)[0], "fieldManager=kubernetes-mcp-server") ||
@@ -132,7 +134,7 @@ func TestApplyNewObjectDiff(t *testing.T) {
 func TestDelete(t *testing.T) {
 	in, _ := fakeAPI(t)
 	rv, detail, rej := inspect(t, in, "pods_delete", `{"namespace":"sandbox","name":"web"}`)
-	if rej != "" || rv != "Pod sandbox/web@77" || !strings.HasPrefix(detail, "would delete:\n") ||
+	if rej != "" || rv != "Pod sandbox/web@"+version(t, webPod) || !strings.HasPrefix(detail, "would delete:\n") ||
 		!strings.Contains(detail, "name: web") || strings.Contains(detail, "resourceVersion") {
 		t.Fatalf("rv=%q rejected=%q detail=%q", rv, rej, detail)
 	}
@@ -145,7 +147,7 @@ func TestDelete(t *testing.T) {
 func TestExecNeedsThePod(t *testing.T) {
 	in, writes := fakeAPI(t)
 	rv, detail, rej := inspect(t, in, "pods_exec", `{"namespace":"sandbox","name":"web","command":["id"]}`)
-	if rej != "" || rv != "Pod sandbox/web@77" || !strings.Contains(detail, `command: ["id"]`) {
+	if rej != "" || rv != "Pod sandbox/web@"+version(t, webPod) || !strings.Contains(detail, `command: ["id"]`) {
 		t.Fatalf("rv=%q rejected=%q detail=%q", rv, rej, detail)
 	}
 	if len(*writes) != 0 {
@@ -177,5 +179,39 @@ func TestStrip(t *testing.T) {
 	}
 	if _, ok := obj["status"]; !ok {
 		t.Error("Strip modified its input")
+	}
+}
+
+func version(t *testing.T, raw string) string {
+	t.Helper()
+	obj := map[string]any{}
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		t.Fatal(err)
+	}
+	return Version(obj)
+}
+
+// A status update (a crash-looping pod's restarts, a rollout's progress) bumps resourceVersion but
+// must not void an approval; a change to what the object says must.
+func TestVersionIgnoresStatusButNotSpec(t *testing.T) {
+	base := version(t, deployment)
+	if len(base) != 12 {
+		t.Fatalf("version %q", base)
+	}
+	status := strings.NewReplacer(`"resourceVersion":"500"`, `"resourceVersion":"531"`,
+		`"readyReplicas":2`, `"readyReplicas":0`, `"generation":3`, `"generation":3`).Replace(deployment)
+	if got := version(t, status); got != base {
+		t.Errorf("status change moved the version: %s -> %s", base, got)
+	}
+	for name, changed := range map[string]string{
+		"spec":       strings.Replace(deployment, `"replicas":2}`, `"replicas":3}`, 1),
+		"annotation": strings.Replace(deployment, `"team":"web"`, `"team":"ops"`, 1),
+	} {
+		if got := version(t, changed); got == base {
+			t.Errorf("%s change kept the version %s", name, base)
+		}
+	}
+	if Version(nil) != "" {
+		t.Error("a missing object has a version")
 	}
 }

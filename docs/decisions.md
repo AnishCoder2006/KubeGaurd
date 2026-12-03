@@ -43,8 +43,13 @@ creation. A retry then gets: already used, denied by the approver, or (approved 
 each a deny. A request nobody decided in time is retired and a fresh one opened on the next retry,
 so the agent gets a new URL instead of a refusal it has to retry past (found when a rerun of the
 replay suite hit requests left pending an hour earlier). A
-second "loose" ID without the resourceVersion catches an approved call whose target changed
+second "loose" ID without the target's version catches an approved call whose target changed
 afterwards: that retry is denied as stale instead of quietly opening a new request.
+The target's version is a hash of the object without its status (and without the metadata the
+diff strips). It started as `metadata.resourceVersion`, which every status update bumps: in the
+ops agent's evaluation a crash-looping Deployment's status changed between the approval and the
+retry, so an approved memory fix was refused as stale. The hash changes only when what the object
+says changes, which is what the approver approved.
 Every step is audited (`approval-required`, `approval-pending`, `approved` /
 `rejected-by-approver` with the approver's name, `forwarded` with rule `<rule>+approval-used`,
 and each refusal).
@@ -424,7 +429,7 @@ design, and a framework would hide them:
   localhost or sits behind TLS. Same for the agent endpoint on :8080.
 - One approver is enough: there is no two-person rule, and nothing stops an approver from
   approving calls made by an agent they run.
-- Small time-of-check gap: the target's resourceVersion is checked when the retry arrives, then
+- Small time-of-check gap: the target's version is checked when the retry arrives, then
   the call is forwarded. A change in between (milliseconds) is not caught by the call ID; RBAC and
   admission still apply to the real write.
 - `pods_exec` has no dry run. The approver approves the exact command, but not what it does.
@@ -438,12 +443,6 @@ design, and a framework would hide them:
   minutes fails the approve-and-retry cases (an identical approved call within 10 minutes is a
   replay, and is refused). Wait 10 minutes or use a fresh approvals database; CI always starts
   fresh.
-- Approvals are bound to the target's resourceVersion, which also changes when a controller
-  updates the object's status. An approval for a Deployment that is still rolling out or scaling
-  can go stale before the retry, and the agent has to ask again. Found in CI: a case that scaled
-  prod-demo/api and then asked to scale it back lost that race on one of two runs (the cases now
-  scale to the current count). Possible fix: bind approvals to `metadata.generation` plus a hash
-  of the spec, which status updates don't touch.
 
 ## Protocol versions seen
 | Client | Version negotiated |
