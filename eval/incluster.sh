@@ -24,6 +24,13 @@ curl -sf localhost:8080/healthz >/dev/null || { echo "port-forward to $SVC faile
 ./bin/replay --cases eval/cases --gateway http://localhost:8080/mcp \
   --markdown "$OUT" --title "Replay suite, in-cluster gateway (helm install)"
 
+# Week 9: task policies, narrowing a session below the base policy (appended to the same file).
+TP="$(mktemp)"
+./bin/replay --cases eval/cases-task --gateway http://localhost:8080/mcp \
+  --markdown "$TP" --title "Task policies through the gateway"
+{ echo; cat "$TP"; } >> "$OUT"
+rm -f "$TP"
+
 # Phase 3: with the runbook search installed, its tools through the same gateway (appended to the
 # same results file).
 if kubectl -n "$NS" get svc "${RELEASE:-kubeguard}-runbooks" >/dev/null 2>&1; then
