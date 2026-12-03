@@ -1,0 +1,123 @@
+# Retrieval evaluation: each question is labelled with the runbook section that answers it.
+# A mix on purpose: exact error text (favours keyword search) and plain descriptions that share
+# few words with the runbook (favours vector search).
+- q: "Back-off restarting failed container"
+  runbook: crashloopbackoff
+  section: Symptoms
+- q: "my pod restarts every few seconds and never stays up, how do I see why it died?"
+  runbook: crashloopbackoff
+  section: Check
+- q: "how do I read the logs from the attempt that crashed rather than the current one"
+  runbook: crashloopbackoff
+  section: Check
+- q: "deleting the pod didn't help, it came back broken again"
+  runbook: crashloopbackoff
+  section: Fix
+- q: "what does exit code 127 mean for a container"
+  runbook: crashloopbackoff
+  section: Check
+- q: "ErrImagePull manifest unknown"
+  runbook: imagepullbackoff
+  section: Check
+- q: "the registry says pull access denied for my image"
+  runbook: imagepullbackoff
+  section: Check
+- q: "deployment points at a version of the image that doesn't exist"
+  runbook: imagepullbackoff
+  section: Likely causes
+- q: "docker hub toomanyrequests when starting pods"
+  runbook: imagepullbackoff
+  section: Fix
+- q: "how do I know the new image was fetched and the container started"
+  runbook: imagepullbackoff
+  section: Verify
+- q: "container terminated with reason OOMKilled"
+  runbook: oomkilled
+  section: Symptoms
+- q: "app works for a while then dies under load with exit code 137"
+  runbook: oomkilled
+  section: Symptoms
+- q: "is it enough to just raise the memory limit if usage keeps growing?"
+  runbook: oomkilled
+  section: Fix
+- q: "java process allocates more memory than the container allows"
+  runbook: oomkilled
+  section: Likely causes
+- q: "how to compare memory use with the limit before it got killed"
+  runbook: oomkilled
+  section: Check
+- q: "0/3 nodes are available: 3 Insufficient memory"
+  runbook: pending-pods
+  section: Check
+- q: "pod never gets assigned to any node"
+  runbook: pending-pods
+  section: Symptoms
+- q: "node affinity label doesn't match any machine"
+  runbook: pending-pods
+  section: Fix
+- q: "persistent volume claim not bound so the pod waits forever"
+  runbook: pending-pods
+  section: Likely causes
+- q: "should the agent delete other workloads to free capacity?"
+  runbook: pending-pods
+  section: Fix
+- q: "Readiness probe failed: HTTP probe failed with statuscode: 404"
+  runbook: probe-failures
+  section: Check
+- q: "pod is running but shows 0/1 ready and gets no traffic"
+  runbook: probe-failures
+  section: Symptoms
+- q: "the app takes a minute to boot and keeps getting killed before it's up"
+  runbook: probe-failures
+  section: Fix
+- q: "health check hits the wrong port"
+  runbook: probe-failures
+  section: Likely causes
+- q: "liveness check fails whenever the database is down"
+  runbook: probe-failures
+  section: Fix
+- q: "CreateContainerConfigError"
+  runbook: config-errors
+  section: Symptoms
+- q: "couldn't find key LOG_LEVEL in ConfigMap"
+  runbook: config-errors
+  section: Check
+- q: "I changed the configmap but the app still uses the old value"
+  runbook: config-errors
+  section: Likely causes
+- q: "staging database URL ended up in production settings"
+  runbook: config-errors
+  section: Likely causes
+- q: "the agent can't create the missing secret, what should it do"
+  runbook: config-errors
+  section: Fix
+- q: "service has no endpoints"
+  runbook: service-no-endpoints
+  section: Symptoms
+- q: "pods are healthy but requests through the service get connection refused"
+  runbook: service-no-endpoints
+  section: Symptoms
+- q: "service selector labels don't match the deployment's pods"
+  runbook: service-no-endpoints
+  section: Fix
+- q: "targetPort is different from the port the container listens on"
+  runbook: service-no-endpoints
+  section: Fix
+- q: "how do I list the EndpointSlices behind a service"
+  runbook: service-no-endpoints
+  section: Check
+- q: "ProgressDeadlineExceeded"
+  runbook: rollout-stuck
+  section: Symptoms
+- q: "after the update old and new pods are running side by side and it never finishes"
+  runbook: rollout-stuck
+  section: Symptoms
+- q: "how do I go back to the previous version of a deployment"
+  runbook: rollout-stuck
+  section: Fix
+- q: "how can I tell a rollout completed successfully"
+  runbook: rollout-stuck
+  section: Verify
+- q: "the new replicaset's pods are never ready during the update"
+  runbook: rollout-stuck
+  section: Check
