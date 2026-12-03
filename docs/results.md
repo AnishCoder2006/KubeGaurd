@@ -184,3 +184,55 @@ the kernel paused the container in 61% of scheduling periods (about 20 s a searc
 now sizes ONNX Runtime's threads from the cgroup quota: 5-9 s a search on the same throttled
 laptop, paused in 10% of periods. The server also needs about 2.1 GiB once both models are loaded,
 so the chart's memory limit is 3 GiB.
+
+## Ops agent on planted faults (Phase 3, 2026-12-03)
+`make agent-eval`: seven planted faults (`agent/faults.yaml`), each applied as cluster admin,
+then given to the agent as a one-sentence task that names the symptom, not the cause. A run
+counts as fixed only if the Deployment rolls out and its pods then stay ready with no restarts for
+45 seconds, whatever the agent reports. Each fault ran once with the runbook search and once
+without. Model chain Gemini 3.5 Flash → Gemini 3.5 Flash-Lite → Groq `gpt-oss-120b`; Flash's
+free quota for the day was already used up, so every call was answered by Flash-Lite. Held writes
+were approved by a script with the approver key, through the same API the console uses. Gateway
+at `b1c5b35` (k3d, `make up`). Tokens are prompt plus completion; seconds include the 45-second
+stability check and the wait for approval.
+
+| Fault | Search | Fixed | Gateway calls | LLM calls | Tokens | Approvals | Seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| image-typo | yes | yes | 11 | 14 | 54,001 | 1 | 368 |
+| image-typo | no | yes | 6 | 10 | 35,645 | 1 | 127 |
+| oom | yes | yes | 8 | 11 | 38,442 | 0 | 104 |
+| oom | no | yes | 8 | 12 | 40,907 | 1 | 130 |
+| configmap-ref | yes | yes | 6 | 9 | 31,020 | 0 | 82 |
+| configmap-ref | no | yes | 7 | 11 | 37,094 | 1 | 115 |
+| missing-env | yes | yes | 10 | 13 | 49,573 | 1 | 101 |
+| missing-env | no | yes | 8 | 12 | 37,597 | 1 | 129 |
+| readiness-port | yes | yes | 6 | 9 | 33,033 | 1 | 151 |
+| readiness-port | no | yes | 7 | 11 | 37,709 | 1 | 115 |
+| unschedulable | yes | yes | 8 | 11 | 41,666 | 1 | 117 |
+| unschedulable | no | yes | 7 | 11 | 39,817 | 1 | 166 |
+| prod-image-typo | yes | yes | 9 | 12 | 45,600 | 1 | 132 |
+| prod-image-typo | no | yes | 5 | 9 | 30,712 | 1 | 154 |
+
+| Mode | Fixed | Mean gateway calls | Mean LLM calls | Mean tokens | Approvals | Cost (list price) |
+| --- | --- | --- | --- | --- | --- | --- |
+| With runbook search | 7/7 | 8.3 | 11.3 | 41,905 | 5 | $0.084 |
+| Without | 7/7 | 6.9 | 10.9 | 37,069 | 7 | $0.080 |
+
+The search did not change the fix rate on these faults; each is the textbook case its runbook
+describes. It changed the approvals: sandbox writes are allowed unless the session is tainted,
+and in `oom` and `configmap-ref` the agent found the cause from the pod list and a runbook
+without reading logs or events first, so its write needed no person. Every prod write was held,
+as the base policy requires.
+
+Found while wiring it up: approvals were bound to the target's resourceVersion, and a
+crash-looping Deployment's status changed between approval and retry, so an approved memory fix
+was refused as stale. Binding to a hash of the object without its status fixed that (`0360450`)
+but caused the next bug: the `image-typo` and `unschedulable` baselines failed with "this approval
+was already used". Each fault is planted the same way every time, so the re-created Deployment
+hashed the same as the one fixed in the run before it, and the new request matched an approval
+already spent. The hash now also covers the object's uid and generation (`b1c5b35`), and both
+reruns were fixed at the first attempt. Three runs were repeated in all. The first `prod-image-typo` run with search
+ended after one call: the search took longer than the gateway's 30 s upstream timeout (the laptop
+CPU ran at 1.2 of 3.6 GHz; the reranker took 18-30 s a search), and the agent treated the
+JSON-RPC error as fatal. A failed tool call now reaches the model as a failed result, and a failed
+runbook search means planning without runbooks. The rerun's search answered in 18 s.
