@@ -17,3 +17,10 @@ eval/alerts/rendered-rules.yaml
 
 # third-party agent skills (installed locally, e.g. taste-skill, MIT)
 .claude/skills/
+agent-results.md
+agent-runs.jsonl
+*.egg-info/
+agent-eval*.log
+agent-results-*.md
+make-up.log
+agent-runs-*.jsonl

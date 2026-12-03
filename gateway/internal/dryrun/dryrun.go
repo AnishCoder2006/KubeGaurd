@@ -9,11 +9,14 @@
 //
 // If Kubernetes rejects the dry run (RBAC, Pod Security, admission policy, not found), the call
 // is denied at once with Kubernetes' message instead of asking a human. Every target's current
-// resourceVersion is returned too: it is part of the approval call ID.
+// version (Version: a hash of the object without its status) is returned too: it is part of the
+// approval call ID, so an approval is spent only on the object the human saw.
 package dryrun
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,7 +146,7 @@ func (in *Inspector) apply(ctx context.Context, manifest string) ([]string, []st
 		if err := json.Unmarshal(out, &after); err != nil {
 			return nil, nil, err
 		}
-		versions = append(versions, in.label(kind, ns, name, rv(before)))
+		versions = append(versions, in.label(kind, ns, name, Version(before)))
 		details = append(details, Diff(fmt.Sprintf("%s %s", kind, name), before, after))
 	}
 	return versions, details, nil
@@ -158,7 +161,7 @@ func (in *Inspector) scale(ctx context.Context, r normalize.Request, args map[st
 	if err != nil {
 		return nil, nil, fromAPI(err)
 	}
-	version := []string{in.label(r.Kind, r.Namespace, r.Name, rv(obj))}
+	version := []string{in.label(r.Kind, r.Namespace, r.Name, Version(obj))}
 	want, ok := args["scale"].(float64)
 	if !ok {
 		return version, []string{"read the current scale (no change)"}, nil
@@ -192,7 +195,7 @@ func (in *Inspector) delete(ctx context.Context, r normalize.Request) ([]string,
 	if err != nil {
 		return nil, nil, err
 	}
-	return []string{in.label(r.Kind, r.Namespace, r.Name, rv(obj))},
+	return []string{in.label(r.Kind, r.Namespace, r.Name, Version(obj))},
 		[]string{"would delete:\n" + string(gone)}, nil
 }
 
@@ -211,17 +214,21 @@ func (in *Inspector) exec(ctx context.Context, r normalize.Request, args map[str
 		detail += " container " + c
 	}
 	detail += "\ncommand: " + string(cmd) + "\n(Kubernetes has no dry run for exec; the pod exists.)"
-	return []string{in.label("Pod", r.Namespace, r.Name, rv(obj))}, []string{detail}, nil
+	return []string{in.label("Pod", r.Namespace, r.Name, Version(obj))}, []string{detail}, nil
 }
 
 func (in *Inspector) versions(ctx context.Context, reqs []normalize.Request) ([]string, error) {
 	var out []string
 	for _, r := range reqs {
-		v, err := in.Kube.ResourceVersion(ctx, r.APIVersion, r.Kind, r.Namespace, r.Name)
+		path, err := in.Kube.Path(ctx, r.APIVersion, r.Kind, r.Namespace, r.Name)
 		if err != nil {
 			return nil, fromAPI(err)
 		}
-		out = append(out, in.label(r.Kind, r.Namespace, r.Name, v))
+		obj, err := in.current(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, in.label(r.Kind, r.Namespace, r.Name, Version(obj)))
 	}
 	return out, nil
 }
@@ -285,10 +292,25 @@ func Diff(name string, before, after map[string]any) string {
 	return d
 }
 
-func rv(obj map[string]any) string {
+// Version identifies this object and what it says, not when it was last written: a hash of the
+// object after Strip (so without its status), its uid and its generation. resourceVersion would
+// change with every status update, and a crash-looping Deployment's status changes every few
+// seconds, so an approval bound to it could never be used. The uid and generation keep a
+// re-created or reverted object from looking like the one an earlier approval was spent on.
+// "" for an object that doesn't exist yet.
+func Version(obj map[string]any) string {
+	if obj == nil {
+		return ""
+	}
 	meta, _ := obj["metadata"].(map[string]any)
-	v, _ := meta["resourceVersion"].(string)
-	return v
+	b, err := json.Marshal(map[string]any{ // map keys come out sorted, so equal objects hash equally
+		"object": Strip(obj), "uid": meta["uid"], "generation": meta["generation"],
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:12]
 }
 
 func str(m map[string]any, k string) string { v, _ := m[k].(string); return v }
