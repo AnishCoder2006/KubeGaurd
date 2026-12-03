@@ -10,7 +10,8 @@ RBAC, Pod Security and an admission policy stay on as the last wall, so even wit
 the agent can't run a privileged pod or read a Secret.
 
 > Status: v0.3.0, the core MVP (Phase 1 and Phase 2) with in-cluster monitoring and an approver
-> console. The AI layer (an ops agent and runbook search over MCP) is Phase 3.
+> console. Phase 3 (the AI layer) is under way: the runbook search runs behind the gateway; the
+> ops agent comes next.
 
 ## Results
 
@@ -87,7 +88,7 @@ trace in Grafana. Light and dark themes; a public landing page at `/` explains t
 console itself starts at `/overview`.
 
 ```bash
-make up              # on a cluster from `make cluster`: monitoring stack, gateway, console (images built here)
+make up              # on a cluster from `make cluster`: monitoring stack, gateway, console, runbook search (images built here)
 make console         # http://localhost:3001: landing page, then sign in with your approver key
 make console-e2e     # Playwright: an agent call is held, approved in the browser, retried once
 ```
@@ -121,7 +122,8 @@ make pins             # after upgrading kubernetes-mcp-server: re-fingerprint it
 
 make helm-install     # build the image locally, load it into k3d, helm install
 make helm-install-monitored  # same, plugged into make monitoring
-make up               # monitoring + gateway + console, all from local images
+make up               # monitoring + gateway + console + runbook search, all from local images
+make runbooks-local   # the runbook search alone on :8009 (make runbooks-test, runbooks-eval, runbook-pins)
 make alerts-test      # promtool unit tests for the alert rules
 
 cd console && npm ci && npm run dev   # console on :3000 against `make run`'s :8090 (GATEWAY_URL);
@@ -173,17 +175,18 @@ The full list, with reasons, is under "Known limits" in [docs/decisions.md](docs
 | `gateway/cmd/` | `gateway`, `replay` (scripted cases), `bench`, `rugpull` (malicious test server), `keygen`, `auditverify` | 1-6 |
 | `gateway/Dockerfile` | Distroless image: gateway + checksum-pinned kubernetes-mcp-server binary, amd64/arm64 | 6 |
 | `console/` | Next.js approver console: overview, live activity, approvals, tool pins, audit search; Playwright end-to-end test | 6 |
-| `deploy/helm/kubeguard` | Helm chart: gateway as agent-sa, NetworkPolicy, PVC for audit log and approvals; optional ServiceMonitor, PrometheusRule, Grafana dashboard, console | 6 |
+| `deploy/helm/kubeguard` | Helm chart: gateway as agent-sa, NetworkPolicy, PVC for audit log and approvals; optional ServiceMonitor, PrometheusRule, Grafana dashboard, console, runbook search | 6, P3 |
 | `deploy/k8s`, `deploy/admission` | Demo app, agent-sa RBAC, the `agent-guardrails` admission policy | 1, 4 |
 | `deploy/observability` | kube-prometheus-stack and Tempo values (`make monitoring`), the Grafana dashboard | 6 |
 | `policies/` | Base policy, agent keys/roles, reviewed tool pins, untrusted tools | 3, 5 |
 | `eval/` | 54 replay cases and fixtures, rug-pull demo, gateway-off, NetworkPolicy, in-cluster, monitoring, console and benchmark checks, alert-rule unit tests | 1-6 |
 | `docs/` | Decisions (with known limits), tool map, results | all |
-| `agent/`, `runbook-mcp/`, `runbooks/` | Empty until Phase 3 | later |
+| `runbook-mcp/`, `runbooks/` | Runbook search over MCP: Postgres full-text + pgvector, rank fusion, bge reranker; 8 runbooks, 40-question retrieval evaluation | P3 |
+| `agent/` | The ops agent | P3, next |
 
 ## Notes
 
 - Go toolchain: the dependencies need Go 1.26+.
 - CEL is imported from `cel.dev/cel-go` (the project moved from `github.com/google/cel-go`).
 - MCP Go SDK: `github.com/modelcontextprotocol/go-sdk` v1.9.0; upstream kubernetes-mcp-server v0.1.3.
-- Runbooks adapted from the Kubernetes documentation will be distributed under CC BY 4.0 with attribution.
+- Runbooks adapted from the Kubernetes documentation are distributed under CC BY 4.0 with attribution ([runbooks/README.md](runbooks/README.md)).

@@ -1,0 +1,6 @@
+# Build context is the repository root; send only what the image needs.
+*
+!runbook-mcp/pyproject.toml
+!runbook-mcp/runbook_mcp
+!runbooks
+**/__pycache__

@@ -35,6 +35,23 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: console
 {{- end -}}
 
+{{- define "kubeguard.runbooksName" -}}
+{{- printf "%s-runbooks" (include "kubeguard.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "kubeguard.runbooksSelectorLabels" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: runbooks
+{{- end -}}
+
+{{- define "kubeguard.runbooksLabels" -}}
+{{ include "kubeguard.runbooksSelectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+{{- end -}}
+
 {{- define "kubeguard.consoleLabels" -}}
 {{ include "kubeguard.consoleSelectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}

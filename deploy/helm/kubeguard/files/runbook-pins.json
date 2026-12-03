@@ -1,0 +1,63 @@
+{
+  "server": "runbook-mcp",
+  "version": "0.1.0",
+  "captured": "2026-12-03",
+  "list_fingerprint": "86d4bd41bc4f073950620946638dd5367d4f8fc6721cfc6f3c8d620a9d76f8f3",
+  "tools": {
+    "get_runbook": {
+      "fingerprint": "b041f50ff6500449abae6b84d65e82da6ecee243a0307645e5e314657807070a",
+      "definition": {
+        "annotations": {
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "The full text of one runbook, by the ID search_runbooks returned (for example \"crashloopbackoff\").",
+        "inputSchema": {
+          "properties": {
+            "runbook_id": {
+              "title": "Runbook Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "runbook_id"
+          ],
+          "title": "get_runbookArguments",
+          "type": "object"
+        },
+        "name": "get_runbook"
+      }
+    },
+    "search_runbooks": {
+      "fingerprint": "f1fb7ebbe8b9a8896931502219c5d6410e884f6c81042603fac3f486758ac710",
+      "definition": {
+        "annotations": {
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Search the Kubernetes runbooks for a symptom, error message or question (for example \"pod restarts with exit code 137\"). Returns up to k matching sections (1-10, default 5), best first, each with its runbook ID for get_runbook.",
+        "inputSchema": {
+          "properties": {
+            "k": {
+              "default": 5,
+              "title": "K",
+              "type": "integer"
+            },
+            "query": {
+              "title": "Query",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "title": "search_runbooksArguments",
+          "type": "object"
+        },
+        "name": "search_runbooks"
+      }
+    }
+  }
+}

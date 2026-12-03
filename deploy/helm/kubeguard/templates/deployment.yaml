@@ -51,6 +51,10 @@ spec:
             {{- if .Values.metrics.enabled }}
             - --metrics-listen=:{{ .Values.metrics.port }}
             {{- end }}
+            {{- if .Values.runbooks.enabled }}
+            - --runbooks-url=http://{{ include "kubeguard.runbooksName" . }}:8000/mcp
+            - --runbook-pins=/etc/kubeguard/config/runbook-pins.json
+            {{- end }}
             {{- range .Values.gateway.extraArgs }}
             - {{ . | quote }}
             {{- end }}

@@ -131,6 +131,32 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
+# The runbook search (runbook-mcp, Phase 3): search_runbooks and get_runbook, served to agents
+# through the gateway (pinned, checked by policy, audited). Postgres with pgvector runs as a sidecar
+# in the same pod; the index is rebuilt from the runbooks in the image at every start.
+runbooks:
+  enabled: false
+  image:
+    repository: ghcr.io/anishcoder2006/kubeguard-runbooks
+    tag: ""                 # defaults to the chart's appVersion
+    pullPolicy: IfNotPresent
+  # Reviewed fingerprints of its tools (policies/runbook-pins.json); empty: the bundled copy.
+  toolPins: ""
+  podAnnotations: {}
+  # Two ONNX models (bge-small embeddings, the bge-reranker-base cross-encoder) stay in memory:
+  # about 2.1 GiB once loaded.
+  resources:
+    requests: { cpu: 250m, memory: 1Gi }
+    limits: { cpu: "2", memory: 3Gi }
+  postgres:
+    image:
+      repository: pgvector/pgvector
+      tag: 0.8.7-pg17
+      pullPolicy: IfNotPresent
+    resources:
+      requests: { cpu: 25m, memory: 64Mi }
+      limits: { memory: 256Mi }
+
 # The approver console (Next.js): live decisions, approvals, tool pins, audit log. It talks only to
 # the gateway's approval/API port; approvers sign in with their approver key.
 #   kubectl -n agent-gateway port-forward svc/kubeguard-console 3001:3000  ->  http://localhost:3001

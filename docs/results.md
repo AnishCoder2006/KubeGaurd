@@ -155,3 +155,32 @@ when the table started showing "approval used" on its own line; rows now carry `
 the test matches that. Motion's exit animations add a `<style>` element the CSP blocked until it
 got the request's nonce. The details drawer opened inside the page while an entrance animation
 held a transform on its ancestor; it now renders in a portal.
+
+## Runbook search (Phase 3, 2026-12-03)
+Retrieval evaluation (`make runbooks-eval`): 40 labelled questions over 8 runbooks in 48 chunks;
+a hit is the labelled runbook section. Latency is one search on this laptop, whose CPU was
+throttled to 1.2 of 3.6 GHz during the run (CI's numbers are on each run's summary page).
+
+| Setup | Section recall@5 | Section MRR | Right runbook first | p50 |
+| --- | --- | --- | --- | --- |
+| keyword (Postgres full-text) | 0.82 | 0.59 | 0.85 | 9 ms |
+| vector (bge-small, pgvector HNSW) | 0.88 | 0.70 | 0.88 | 54 ms |
+| hybrid (Reciprocal Rank Fusion) | 0.90 | 0.66 | 0.90 | 46 ms |
+| rerank (hybrid top 10, bge-reranker-base) | **0.93** | **0.74** | **0.97** | 4.0 s |
+
+In the cluster (k3d, `make up` with the runbook search; helm revision 13):
+
+| Check | Result |
+| --- | --- |
+| Gateway mirrors both servers (kubernetes-mcp-server over stdio, runbook-mcp over Streamable HTTP), pins merged | 22 tools from 2 servers |
+| Replay suite, then the runbook cases (search and open through the gateway, viewer and operator, a write after reading a runbook needs no approval) | 54/54, 4/4 |
+| NetworkPolicy, now with the runbook search: only the gateway reaches it; agents and sandbox don't | 11/11 |
+| `make console-e2e`, `make monitoring-check` | 5/5, all pass |
+| In-cluster audit log after all runs | 1943 lines, chain intact |
+
+Found while wiring it up: the first search through the gateway hit its 30 s upstream timeout. The
+pod had a 2-CPU quota on an 18-CPU node, and ONNX Runtime started one thread per host CPU, so
+the kernel paused the container in 61% of scheduling periods (about 20 s a search). The server
+now sizes ONNX Runtime's threads from the cgroup quota: 5-9 s a search on the same throttled
+laptop, paused in 10% of periods. The server also needs about 2.1 GiB once both models are loaded,
+so the chart's memory limit is 3 GiB.

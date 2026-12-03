@@ -1,4 +1,6 @@
-// Package proxy mirrors the tools of an upstream MCP server and forwards calls to it.
+// Package proxy mirrors the tools of upstream MCP servers and forwards calls to them: the
+// kubernetes-mcp-server child process, plus optional servers over Streamable HTTP (the runbook
+// search). Every tool goes through the same checks, whichever server offers it.
 //
 // Every call goes through the same checks before anything reaches the cluster:
 //
@@ -68,10 +70,22 @@ type Config struct {
 	MaxOutputBytes int
 	// Telemetry receives spans and metrics. Optional: nil records nothing.
 	Telemetry *telemetry.Telemetry
+	// Extra are more MCP servers whose tools the gateway mirrors beside the child process's
+	// (for example the runbook search). Tool names must be unique across all servers.
+	Extra []Upstream
+	// ConnectWait is how long to keep trying an Extra server that isn't up yet. Zero means 2 min.
+	ConnectWait time.Duration
+}
+
+// Upstream is one more MCP server for the gateway to front.
+type Upstream struct {
+	Name      string
+	Transport mcp.Transport
 }
 
 type Gateway struct {
-	upstream  *mcp.ClientSession
+	upstreams []*mcp.ClientSession          // the child process first, then Extra
+	route     map[string]*mcp.ClientSession // tool name -> the server that offers it
 	servers   map[string]*mcp.Server // one per role, holding only that role's tools
 	roles     map[string][]string
 	policy    *policy.Engine
@@ -150,7 +164,20 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 	if err != nil {
 		return nil, fmt.Errorf("connect upstream: %w", err)
 	}
-	g.upstream = session
+	g.upstreams = []*mcp.ClientSession{session}
+	wait := cfg.ConnectWait
+	if wait <= 0 {
+		wait = 2 * time.Minute
+	}
+	for _, u := range cfg.Extra {
+		s, err := connectRetry(ctx, client, u.Transport, wait)
+		if err != nil {
+			_ = g.Close() // the connect error is the one to report
+			return nil, fmt.Errorf("connect upstream %s: %w", u.Name, err)
+		}
+		log.Info("connected upstream", "name", u.Name)
+		g.upstreams = append(g.upstreams, s)
+	}
 	if g.rate <= 0 {
 		g.rate = 10
 	}
@@ -158,17 +185,18 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 		g.burst = 30
 	}
 
-	tools, err := session.ListTools(ctx, &mcp.ListToolsParams{})
+	tools, route, err := g.listTools(ctx)
 	if err != nil {
-		_ = session.Close() // the ListTools error is the one to report
-		return nil, fmt.Errorf("list upstream tools: %w", err)
+		_ = g.Close() // the listing error is the one to report
+		return nil, err
 	}
+	g.route = route
 	upstreamTools := map[string]*mcp.Tool{}
-	for _, t := range tools.Tools {
+	for _, t := range tools {
 		upstreamTools[t.Name] = t
 	}
-	if err := g.checkPins(ctx, tools.Tools); err != nil {
-		_ = session.Close() // the pins error is the one to report
+	if err := g.checkPins(ctx, tools); err != nil {
+		_ = g.Close() // the pins error is the one to report
 		return nil, err
 	}
 	for role, names := range cfg.Roles {
@@ -187,8 +215,45 @@ func New(ctx context.Context, log *slog.Logger, cmd *exec.Cmd, cfg Config) (*Gat
 		g.servers[role] = s
 		log.Info("role tools", "role", role, "exposed", len(exposed), "not_offered_by_upstream", missing)
 	}
-	log.Info("mirrored upstream tools", "upstream", len(tools.Tools), "policy_version", cfg.Policy.Version)
+	log.Info("mirrored upstream tools", "upstream", len(tools), "servers", len(g.upstreams), "policy_version", cfg.Policy.Version)
 	return g, nil
+}
+
+// connectRetry connects to an MCP server that may still be starting, for up to wait.
+func connectRetry(ctx context.Context, client *mcp.Client, t mcp.Transport, wait time.Duration) (*mcp.ClientSession, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		s, err := client.Connect(ctx, t, nil)
+		if err == nil || time.Now().After(deadline) {
+			return s, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+// listTools lists every upstream's tools and which server offers each. A name offered by two
+// servers is an error: the gateway could not tell which one a call is for.
+func (g *Gateway) listTools(ctx context.Context) ([]*mcp.Tool, map[string]*mcp.ClientSession, error) {
+	var all []*mcp.Tool
+	route := map[string]*mcp.ClientSession{}
+	for _, s := range g.upstreams {
+		res, err := s.ListTools(ctx, &mcp.ListToolsParams{})
+		if err != nil {
+			return nil, nil, fmt.Errorf("list upstream tools: %w", err)
+		}
+		for _, t := range res.Tools {
+			if _, dup := route[t.Name]; dup {
+				return nil, nil, fmt.Errorf("two upstream servers offer a tool named %q", t.Name)
+			}
+			route[t.Name] = s
+			all = append(all, t)
+		}
+	}
+	return all, route, nil
 }
 
 // ServerFor returns the MCP server for a role, or nil for an unknown role.
@@ -460,7 +525,11 @@ func (g *Gateway) callUpstream(ctx context.Context, name string, args json.RawMe
 	params := &mcp.CallToolParams{Name: name, Arguments: args}
 	params.Meta = g.tel.Inject(ctx, nil)
 	start := time.Now()
-	res, err := g.upstream.CallTool(ctx, params)
+	session := g.route[name]
+	if session == nil {
+		return nil, fmt.Errorf("no upstream server offers %s", name)
+	}
+	res, err := session.CallTool(ctx, params)
 	errType := ""
 	switch {
 	case err != nil:
@@ -564,4 +633,10 @@ func ApprovalRequired(url, rule string) *mcp.CallToolResult {
 	}
 }
 
-func (g *Gateway) Close() error { return g.upstream.Close() }
+func (g *Gateway) Close() error {
+	var errs []error
+	for _, s := range g.upstreams {
+		errs = append(errs, s.Close())
+	}
+	return errors.Join(errs...)
+}
