@@ -68,4 +68,6 @@ run it:
 4. checks the Deployment really rolled out, whatever the agent reported;
 5. cleans up.
 
-Results go to `agent-results.md` and `agent-runs.jsonl`.
+Results go to `agent-results.md` and `agent-runs.jsonl`. The evaluation of 2026-12-03 (7/7 fixed
+with and without the search) is in
+[docs/results.md](../docs/results.md#ops-agent-on-planted-faults-phase-3-2026-12-03).
