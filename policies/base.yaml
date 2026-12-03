@@ -38,3 +38,6 @@ rules:
     when: req.namespace in ["sandbox", "staging"]
     decision: allow
 default: deny
+# Week 9: the namespaces a task policy (set_task_policy) may name. A task policy can only narrow
+# this file: a call must pass these rules and match one of the task's grants.
+task_namespaces: [sandbox, staging, prod-demo]

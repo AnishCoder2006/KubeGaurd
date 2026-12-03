@@ -4,7 +4,7 @@
 # agent/opsagent/faults.py: plant a fault, let the agent fix it, approve held writes as the on-call
 # human, check the rollout, clean up. With and without the runbook search.
 #
-#   make agent-eval [FAULTS="image-typo oom"] [MODE=both|search|baseline]
+#   make agent-eval [FAULTS="image-typo oom"] [MODE=both|search|baseline] [TASK_POLICY=on|off]
 #   (needs KUBEGUARD_OPS_AGENT_KEY, KUBEGUARD_APPROVER_KEY and the model's key, e.g. GEMINI_API_KEY)
 set -euo pipefail
 
@@ -20,5 +20,7 @@ curl -sf localhost:8080/healthz >/dev/null || { echo "port-forward to $SVC faile
 
 args=(--mode "${MODE:-both}" --out "${OUT:-agent-results.md}" --jsonl "${JSONL:-agent-runs.jsonl}")
 for f in ${FAULTS:-}; do args+=(--fault "$f"); done
+# TASK_POLICY=off: run under the base policy alone (week 9 compares the two).
+[ "${TASK_POLICY:-on}" = off ] && args+=(--no-task-policy)
 # AGENT_PYTHON: an interpreter with agent/ installed (pip install -e agent), e.g. agent/.venv's.
 PYTHONIOENCODING=utf-8 "${AGENT_PYTHON:-python}" -m opsagent.faults "${args[@]}"

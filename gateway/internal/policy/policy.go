@@ -31,7 +31,10 @@ type rule struct {
 type Engine struct {
 	Rules   []rule   `yaml:"rules"`
 	Default Decision `yaml:"default"`
-	Version string   `yaml:"-"` // hash of the policy file, recorded in every audit entry
+	// TaskNamespaces are the namespaces a task policy may name (week 9); none means task
+	// policies are refused.
+	TaskNamespaces []string `yaml:"task_namespaces"`
+	Version        string   `yaml:"-"` // hash of the policy file, recorded in every audit entry
 }
 
 // Load reads and compiles a policy file. Any bad rule stops startup.
@@ -60,6 +63,19 @@ func Parse(data []byte) (*Engine, error) {
 		e.Default = Deny
 	}
 	return &e, nil
+}
+
+// FromRules compiles rules built in code (a task policy's grants), checked in order like a file's.
+func FromRules(rules []RuleInfo, def Decision, version string) (*Engine, error) {
+	e := &Engine{Default: def, Version: version}
+	for _, d := range rules {
+		r := rule{Name: d.Name, When: d.When, Decision: d.Decision}
+		if err := r.compile(); err != nil {
+			return nil, err
+		}
+		e.Rules = append(e.Rules, r)
+	}
+	return e, nil
 }
 
 func newEnv() (*cel.Env, error) {

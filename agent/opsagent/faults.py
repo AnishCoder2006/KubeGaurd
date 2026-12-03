@@ -123,7 +123,7 @@ async def approve(url: str) -> None:
         r.raise_for_status()
 
 
-async def run_one(fault: dict, search: bool, gateway_url: str) -> dict:
+async def run_one(fault: dict, search: bool, gateway_url: str, task_policy: bool = True) -> dict:
     plant(fault)
     llm.chain.reset()
     approvals: list[asyncio.Task] = []
@@ -135,7 +135,8 @@ async def run_one(fault: dict, search: bool, gateway_url: str) -> dict:
 
     try:
         async with Gateway(gateway_url, env_key()) as gw:
-            report = await Agent(gw, llm.complete, search=search, budget=Budget(), notify=notify).run(fault["task"])
+            agent = Agent(gw, llm.complete, search=search, budget=Budget(), task_policy=task_policy, notify=notify)
+            report = await agent.run(fault["task"])
         for t in approvals:
             await t
         fixed = rolled_out(fault)
@@ -168,6 +169,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--fault", action="append", help="only these faults (repeatable)")
     p.add_argument("--mode", choices=["search", "baseline", "both"], default="both")
+    p.add_argument("--no-task-policy", action="store_true", help="run under the base policy alone")
     p.add_argument("--out", type=Path, help="write the results table (Markdown) here")
     p.add_argument("--jsonl", type=Path, help="append one JSON report per run here")
     a = p.parse_args()
@@ -180,7 +182,7 @@ def main() -> None:
     for f in faults:
         for search in modes:
             print(f"== {f['name']} ({'search' if search else 'baseline'}, {', '.join(llm.chain.models)})", flush=True)
-            row = asyncio.run(run_one(f, search, url))
+            row = asyncio.run(run_one(f, search, url, not a.no_task_policy))
             print(f"   fixed={row['fixed']} outcome={row['outcome']} tool_calls={row['tool_calls']}", flush=True)
             rows.append(row)
             if a.jsonl:

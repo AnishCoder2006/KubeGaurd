@@ -21,6 +21,9 @@ APPROVAL = "kubeguard: approval required: "
 # Tools whose results are the team's own reviewed text. Everything the cluster returns (names,
 # annotations, logs, events) can carry text planted by whoever controls a workload.
 TRUSTED_TOOLS = frozenset({"search_runbooks", "get_runbook"})
+# The gateway's own tool for binding a task policy to this session (week 9); the agent calls it
+# itself, before the task, and never offers it to the model.
+TASK_POLICY_TOOL = "set_task_policy"
 
 
 @dataclass(frozen=True)
