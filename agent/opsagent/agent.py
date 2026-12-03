@@ -17,7 +17,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from . import policy_writer
+from opentelemetry.trace import StatusCode
+
+from . import policy_writer, tracing
 from .gateway import TASK_POLICY_TOOL, TRUSTED_TOOLS, Gateway, Result
 
 SYSTEM = """You are an SRE agent fixing one problem in a Kubernetes cluster. You act only through the
@@ -125,6 +127,7 @@ class Report:
     task_policy: dict = field(default_factory=dict)
     seconds: float = 0.0
     budget: Budget = field(default_factory=Budget)
+    trace_id: str = ""  # the task's trace in Tempo; empty when tracing is off
 
     def as_dict(self) -> dict:
         b = self.budget
@@ -133,7 +136,8 @@ class Report:
                 "attempts": self.attempts, "task_policy": self.task_policy,
                 "seconds": round(self.seconds, 1), "tool_calls": b.tool_calls,
                 "llm_calls": b.llm_calls, "prompt_tokens": b.prompt_tokens,
-                "completion_tokens": b.completion_tokens, "cost_usd": round(b.cost_usd, 5)}
+                "completion_tokens": b.completion_tokens, "cost_usd": round(b.cost_usd, 5),
+                "trace_id": self.trace_id}
 
 
 # complete(messages, tools, tool_choice) -> (assistant message as a dict, prompt tokens,
@@ -157,18 +161,39 @@ class Agent:
         self.messages: list[dict] = [{"role": "system", "content": SYSTEM}]
 
     async def run(self, task: str) -> Report:
+        with tracing.agent(self.search, self.task_policy) as span:
+            report = await self._run(task)
+            b = self.budget
+            span.set_attributes({
+                "kubeguard.agent.outcome": report.outcome, "kubeguard.agent.attempts": report.attempts,
+                "kubeguard.agent.tool_calls": b.tool_calls, "kubeguard.agent.approvals": report.approvals,
+                "gen_ai.usage.input_tokens": b.prompt_tokens, "gen_ai.usage.output_tokens": b.completion_tokens,
+                "kubeguard.llm.cost_usd": b.cost_usd,
+            })
+            if report.outcome != "resolved":
+                span.set_status(StatusCode.ERROR, report.outcome)
+            if (ctx := span.get_span_context()).is_valid:
+                report.trace_id = format(ctx.trace_id, "032x")
+        return report
+
+    async def _run(self, task: str) -> Report:
         report = Report(task=task, budget=self.budget)
         start = time.monotonic()
         try:
             if self.task_policy and TASK_POLICY_TOOL in self.gw.tools:
-                await self._bind_policy(task, report)
-            await self._plan(task, report)
+                with tracing.span("task_policy"):
+                    await self._bind_policy(task, report)
+            with tracing.span("plan"):
+                await self._plan(task, report)
             extra = ""
             while True:
                 report.attempts += 1
-                report.diagnosis = await self._gather(extra)
-                await self._act(report)
-                resolved, evidence = await self._verify()
+                with tracing.span("gather", **{"kubeguard.agent.attempt": report.attempts}):
+                    report.diagnosis = await self._gather(extra)
+                with tracing.span("act", **{"kubeguard.agent.attempt": report.attempts}):
+                    await self._act(report)
+                with tracing.span("verify", **{"kubeguard.agent.attempt": report.attempts}):
+                    resolved, evidence = await self._verify()
                 if resolved:
                     report.outcome, report.detail = "resolved", evidence
                     break

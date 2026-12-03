@@ -5,7 +5,8 @@
 Settings: KUBEGUARD_OPS_AGENT_KEY (the agent's gateway key), GATEWAY_URL (default
 http://localhost:8080/mcp), AGENT_MODEL (a LiteLLM model name, or a comma-separated chain to fall
 back along; default gemini/gemini-3.5-flash,gemini/gemini-3.5-flash-lite) and each provider's key
-(GEMINI_API_KEY; GROQ_API_KEY for groq/ models).
+(GEMINI_API_KEY; GROQ_API_KEY for groq/ models). With OTEL_EXPORTER_OTLP_ENDPOINT set (e.g.
+http://localhost:4318 to a port-forwarded Tempo), the task is traced into the gateway's trace.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import json
 import os
 import sys
 
-from . import llm
+from . import llm, tracing
 from .agent import Agent, Budget
 from .gateway import Gateway
 
@@ -52,8 +53,12 @@ def main() -> None:
     p.add_argument("--approval-wait", type=float, default=600, help="seconds to wait for a human on a held call")
     p.add_argument("--json", help="also write the report here")
     a = p.parse_args()
-    report = asyncio.run(run(a.task, not a.no_search, Budget(a.max_tool_calls, a.max_tokens), a.approval_wait,
-                             not a.no_task_policy))
+    flush = tracing.setup()
+    try:
+        report = asyncio.run(run(a.task, not a.no_search, Budget(a.max_tool_calls, a.max_tokens), a.approval_wait,
+                                 not a.no_task_policy))
+    finally:
+        flush()
     text = json.dumps(report, indent=2)
     print(text)
     if a.json:

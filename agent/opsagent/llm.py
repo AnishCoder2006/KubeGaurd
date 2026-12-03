@@ -23,6 +23,9 @@ import time
 from collections import deque
 
 import litellm
+from opentelemetry import trace
+
+from . import tracing
 
 DEFAULT_MODEL = "gemini/gemini-3.5-flash,gemini/gemini-3.5-flash-lite"  # each model has its own free quota
 RETRYABLE = (litellm.RateLimitError, litellm.ServiceUnavailableError, litellm.InternalServerError, litellm.Timeout)
@@ -105,12 +108,13 @@ class Chain:
             for attempt in range(ATTEMPTS):
                 await pacer.wait(estimate)
                 try:
-                    resp = await self.call(
-                        model=model, messages=messages, tools=tools or None,
-                        tool_choice=tool_choice if tools else None, temperature=0, max_tokens=MAX_COMPLETION,
-                        timeout=TIMEOUT_S,
-                    )
-                    return self._answer(model, resp)
+                    with tracing.chat(model, MAX_COMPLETION):
+                        resp = await self.call(
+                            model=model, messages=messages, tools=tools or None,
+                            tool_choice=tool_choice if tools else None, temperature=0, max_tokens=MAX_COMPLETION,
+                            timeout=TIMEOUT_S,
+                        )
+                        return self._answer(model, resp)
                 except RETRYABLE as e:
                     pacer.record(estimate)
                     wait = retry_after(e)
@@ -135,6 +139,16 @@ class Chain:
             cost = float(litellm.completion_cost(completion_response=resp))
         except Exception:  # noqa: BLE001 - an unpriced model costs "unknown", reported as 0
             cost = 0.0
+        attrs = {
+            "gen_ai.response.model": getattr(resp, "model", None),
+            "gen_ai.response.id": getattr(resp, "id", None),
+            "gen_ai.response.finish_reasons": [str(c.finish_reason) for c in resp.choices
+                                               if getattr(c, "finish_reason", None)],
+            "gen_ai.usage.input_tokens": usage.prompt_tokens,
+            "gen_ai.usage.output_tokens": usage.completion_tokens,
+            "kubeguard.llm.cost_usd": cost,
+        }
+        trace.get_current_span().set_attributes({k: v for k, v in attrs.items() if v not in (None, [])})
         return msg, usage.prompt_tokens, usage.completion_tokens, cost
 
 
