@@ -105,6 +105,7 @@ async def approve(url: str) -> None:
 
 async def run_one(fault: dict, search: bool, gateway_url: str) -> dict:
     plant(fault)
+    llm.chain.reset()
     approvals: list[asyncio.Task] = []
 
     def notify(kind: str, text: str) -> None:
@@ -120,15 +121,17 @@ async def run_one(fault: dict, search: bool, gateway_url: str) -> dict:
         fixed = rolled_out(fault)
     finally:
         remove(fault)
-    return {"fault": fault["name"], "search": search, "fixed": fixed, **report.as_dict()}
+    return {"fault": fault["name"], "search": search, "fixed": fixed, "models": list(llm.chain.used),
+            **report.as_dict()}
 
 
 def table(rows: list[dict]) -> str:
-    out = ["| Fault | Runbook search | Fixed | Agent's outcome | Attempts | Tool calls | LLM calls | Tokens | Approvals | Seconds |",
-           "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    out = ["| Fault | Runbook search | Fixed | Agent's outcome | Model | Attempts | Tool calls | LLM calls | Tokens | Approvals | Seconds |",
+           "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in rows:
+        models = ", ".join(m.split("/", 1)[1] for m in r["models"]) or "-"
         out.append(f"| {r['fault']} | {'yes' if r['search'] else 'no'} | {'yes' if r['fixed'] else '**no**'} | "
-                   f"{r['outcome']} | {r['attempts']} | {r['tool_calls']} | {r['llm_calls']} | "
+                   f"{r['outcome']} | {models} | {r['attempts']} | {r['tool_calls']} | {r['llm_calls']} | "
                    f"{r['prompt_tokens'] + r['completion_tokens']} | {r['approvals']} | {r['seconds']:.0f} |")
     for search in (True, False):
         rs = [r for r in rows if r["search"] is search]
@@ -156,13 +159,13 @@ def main() -> None:
     rows = []
     for f in faults:
         for search in modes:
-            print(f"== {f['name']} ({'search' if search else 'baseline'}, {llm.model_name()})", flush=True)
+            print(f"== {f['name']} ({'search' if search else 'baseline'}, {', '.join(llm.chain.models)})", flush=True)
             row = asyncio.run(run_one(f, search, url))
             print(f"   fixed={row['fixed']} outcome={row['outcome']} tool_calls={row['tool_calls']}", flush=True)
             rows.append(row)
             if a.jsonl:
                 with a.jsonl.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps({"model": llm.model_name(), **row}) + "\n")
+                    fh.write(json.dumps(row) + "\n")
     text = table(rows)
     print(text)
     if a.out:

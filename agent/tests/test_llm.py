@@ -1,8 +1,13 @@
-"""Pacing under a tokens-a-minute cap, with a fake clock."""
+"""Pacing under a tokens-a-minute cap, the provider's retry hints, and falling back along the chain."""
 
 import asyncio
+from types import SimpleNamespace
 
-from opsagent.llm import Pacer, retry_after
+import httpx
+import litellm
+import pytest
+
+from opsagent.llm import ATTEMPTS, Chain, Pacer, retry_after
 
 
 def test_waits_until_the_window_has_room():
@@ -33,4 +38,58 @@ def test_retry_after_reads_the_providers_hint():
     assert retry_after(Exception("Please try again in 1m2.25s")) == 62.75
     assert retry_after(Exception('Quota exceeded... "retryDelay": "7s"')) == 7.5
     assert retry_after(Exception("Please retry in 3.2s.")) == 3.7
+    assert retry_after(Exception('Please retry in 15h17m43.5s. ... "retryDelay": "55063s"')) == 55064.0
     assert retry_after(Exception("rate limited")) == 15.0
+
+
+def reply(text):
+    msg = SimpleNamespace(content=text, tool_calls=None)
+    usage = SimpleNamespace(prompt_tokens=10, completion_tokens=2, total_tokens=12)
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=usage)
+
+
+def overloaded(model):
+    return litellm.ServiceUnavailableError("high demand", llm_provider="gemini", model=model)
+
+
+def quota(model):
+    return litellm.RateLimitError("Quota exceeded. Please retry in 15h17m43.5s.", llm_provider="gemini", model=model,
+                                  response=httpx.Response(429, request=httpx.Request("POST", "https://x")))
+
+
+def run_chain(models, answers):
+    """A chain over fake models; answers[model] is a list of exceptions or reply texts, in order."""
+    calls, slept = [], []
+
+    async def call(model, **_):
+        calls.append(model)
+        a = answers[model].pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return reply(a)
+
+    async def sleep(s):
+        slept.append(s)
+
+    c = Chain(models, call=call, sleep=sleep)
+    return c, calls, slept, lambda: asyncio.run(c.complete([{"role": "user", "content": "hi"}], [], "auto"))
+
+
+def test_a_short_wait_retries_the_same_model():
+    c, calls, slept, ask = run_chain(["a/x", "b/y"], {"a/x": [overloaded("x"), "ok"]})
+    msg, *_ = ask()
+    assert msg["content"] == "ok" and calls == ["a/x", "a/x"] and slept == [15.0] and list(c.used) == ["a/x"]
+
+
+def test_a_used_up_quota_moves_on_at_once_and_stays_moved():
+    c, calls, slept, ask = run_chain(["a/x", "b/y"], {"a/x": [quota("x")], "b/y": ["one", "two"]})
+    assert ask()[0]["content"] == "one"
+    assert ask()[0]["content"] == "two"
+    assert calls == ["a/x", "b/y", "b/y"] and slept == [] and list(c.used) == ["b/y"]
+
+
+def test_a_model_that_keeps_failing_moves_on_and_the_last_one_raises():
+    c, calls, _, ask = run_chain(["a/x", "b/y"], {"a/x": [overloaded("x")] * ATTEMPTS, "b/y": [quota("y")]})
+    with pytest.raises(litellm.RateLimitError):
+        ask()
+    assert calls == ["a/x"] * ATTEMPTS + ["b/y"] and not c.used

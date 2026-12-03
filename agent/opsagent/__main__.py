@@ -3,8 +3,9 @@
     python -m opsagent "the shop deployment in sandbox isn't serving; fix it" [--no-search]
 
 Settings: KUBEGUARD_OPS_AGENT_KEY (the agent's gateway key), GATEWAY_URL (default
-http://localhost:8080/mcp), AGENT_MODEL (a LiteLLM model name, default gemini/gemini-3.5-flash)
-and that provider's key (GEMINI_API_KEY; GROQ_API_KEY for groq/ models).
+http://localhost:8080/mcp), AGENT_MODEL (a LiteLLM model name, or a comma-separated chain to fall
+back along; default gemini/gemini-3.5-flash,gemini/gemini-3.5-flash-lite) and each provider's key
+(GEMINI_API_KEY; GROQ_API_KEY for groq/ models).
 """
 
 from __future__ import annotations
@@ -33,11 +34,12 @@ def printer(kind: str, text: str) -> None:
 
 async def run(task: str, search: bool, budget: Budget, approval_wait_s: float) -> dict:
     url = os.environ.get("GATEWAY_URL", "http://localhost:8080/mcp")
+    llm.chain.reset()
     async with Gateway(url, env_key()) as gw:
         agent = Agent(gw, llm.complete, search=search, budget=budget, approval_wait_s=approval_wait_s,
                       notify=printer)
         report = await agent.run(task)
-    return {"model": llm.model_name(), "search": search, **report.as_dict()}
+    return {"models": list(llm.chain.used), "search": search, **report.as_dict()}
 
 
 def main() -> None:
