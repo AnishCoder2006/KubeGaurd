@@ -77,3 +77,37 @@ func TestBadRuleStopsStartup(t *testing.T) {
 		t.Fatal("expected type error")
 	}
 }
+
+// A draft is checked before every rule, the original engine is untouched, and a draft that doesn't
+// compile is refused.
+func TestWithFirstAndList(t *testing.T) {
+	e, err := Parse([]byte(`
+rules:
+  - name: allow-reads
+    when: req.verb in ["get", "list"]
+    decision: allow
+default: deny
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := []normalize.Request{{Verb: "get", Kind: "Secret", Namespace: "x"}}
+	d, err := e.WithFirst(RuleInfo{Name: "no-secrets", When: `req.kind == "Secret"`, Decision: Deny})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, why := d.Decide(read, nil); got != Deny || why != "no-secrets" {
+		t.Fatalf("draft first: %s %s", got, why)
+	}
+	if got, _ := e.Decide(read, nil); got != Allow {
+		t.Fatal("WithFirst changed the original engine")
+	}
+	if l := d.List(); len(l) != 2 || l[0].Name != "no-secrets" || l[1].When != `req.verb in ["get", "list"]` {
+		t.Fatalf("list: %+v", l)
+	}
+	for _, bad := range []RuleInfo{{Name: "x", When: "req.kind ==", Decision: Deny}, {Name: "x", When: "1", Decision: Deny}, {When: "true", Decision: Deny}} {
+		if _, err := e.WithFirst(bad); err == nil {
+			t.Fatalf("draft %+v must be refused", bad)
+		}
+	}
+}

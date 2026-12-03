@@ -113,3 +113,35 @@ test("tool pins and the audit search work", async ({ page }) => {
   await expect(rows.first()).toBeVisible();
   for (const row of await rows.all()) await expect(row).toHaveAttribute("data-outcome", /denied|rejected|quarantined/);
 });
+
+test("rules: the policy in force, and a draft replayed against past calls", async ({ page }) => {
+  // A read the draft below will match.
+  const agent = await new McpSession(mcpUrl, agentKey).connect();
+  try {
+    expect((await agent.call("pods_list_in_namespace", { namespace: "sandbox" })).isError).toBe(false);
+  } finally {
+    await agent.close();
+  }
+
+  await signIn(page);
+  await page.goto("/rules");
+  await expect(page.getByTestId("policy")).toContainText("deny-secret-access");
+  await expect(page.getByTestId("suggestions").or(page.getByTestId("no-suggestions"))).toBeVisible();
+
+  const pg = page.getByTestId("playground");
+  // A condition that doesn't compile is reported, not silently ignored.
+  await pg.getByLabel("Rule name").fill("broken");
+  await pg.locator("textarea[name=when]").fill("req.kind ==");
+  await pg.getByRole("button", { name: "Replay against past calls" }).click();
+  await expect(pg.getByRole("alert")).toBeVisible();
+
+  // Refusing sandbox lists would have turned at least the read above from allowed to refused.
+  await pg.getByLabel("Rule name").fill("deny-sandbox-lists");
+  await pg.locator("textarea[name=when]").fill('req.verb == "list" && req.namespace == "sandbox"');
+  await pg.getByRole("button", { name: "Replay against past calls" }).click();
+  const bt = pg.getByTestId("backtest");
+  await expect(bt).toBeVisible();
+  expect(Number(await bt.getByTestId("changed").textContent())).toBeGreaterThan(0);
+  await expect(bt).toContainText("allowed");
+  await expect(bt).toContainText("refused");
+});
