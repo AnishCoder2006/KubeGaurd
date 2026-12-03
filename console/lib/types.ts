@@ -90,3 +90,25 @@ export type ToolView = {
 };
 
 export type VerifyResult = { ok: boolean; lines: number; error?: string };
+
+// Rule suggestions (gateway internal/suggest, /api/v1/policy, /suggestions, /backtest).
+export type Decision = "allow" | "approve" | "deny";
+export type RuleInfo = { name: string; when: string; decision: Decision };
+export type PolicyView = { version: string; default: Decision; rules: RuleInfo[] };
+export type Ref = { time: string; hash: string; agent: string; tool: string; outcome: string; target: string };
+export type Change = { from: Decision; to: Decision; count: number; samples: Ref[] };
+export type Backtest = { calls: number; matched: number; changed: number; changes: Change[] | null };
+export type Suggestion = {
+  id: string;
+  kind: "human-refusals" | "cluster-refusals" | "routine-approvals";
+  title: string;
+  why: string;
+  rule: RuleInfo;
+  loosens: boolean;
+  evidence: number;
+  agents: string[];
+  examples: Ref[];
+  backtest: Backtest;
+};
+export type Suggestions = { scanned: number; suggestions: Suggestion[] };
+export type BacktestResult = { scanned: number; backtest: Backtest };

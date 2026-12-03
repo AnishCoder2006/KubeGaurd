@@ -307,6 +307,17 @@ be left out (`console.enabled: false`, the default).
   shows live, a second identical call needs a new approval, and the audit page verifies the chain.
   It also checks the landing page's way in, the CSP header and that an agent key can't sign in.
 
+## Rule suggestions: mined from the audit log, replayed before adoption
+`internal/suggest` counts three patterns in the audit log and drafts a CEL rule for each: calls
+approvers always refuse (deny), calls the gateway allowed that the cluster then refused (deny),
+and held calls approvers always approve (allow, flagged as loosening, and never for writes held
+because the session read untrusted text). Every draft, and any rule typed into the console's
+Rules page, is replayed against past calls: the current policy with the draft checked first,
+session taint rebuilt from the log, agent roles from the registry. The result is the exact list
+of decisions that would change. Nothing is enforced from there: adopting a rule is a reviewed
+change to `policies/base.yaml`. Mining is counting, not a model, so the same log gives the same
+suggestions; writing rules in plain English (with a model drafting the CEL) is Phase 3 work.
+
 ## Known limits
 - Each call costs about 20-30 ms (p50) through the gateway on this laptop. Most of it is deliberate:
   the per-call pin re-check (one upstream tools/list round trip plus about 3.6 ms to fingerprint 20

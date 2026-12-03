@@ -22,7 +22,7 @@ the agent can't run a privileged pod or read a Secret.
 | Gateway off: the cluster alone stops a privileged pod, a privileged Deployment and Secret reads | 6 / 6 |
 | Rug pull: a tool whose definition changes mid-run is blocked on its next call | 3 / 3 |
 | NetworkPolicy: only the agent namespace reaches the gateway; only the console reaches the approval API; nothing reaches the console | 8 / 8 |
-| Console end to end (Playwright): a held write approved in the browser, retried once, chain verified | 4 / 4 |
+| Console end to end (Playwright): a held write approved in the browser, retried once, chain verified; a draft rule replayed | 5 / 5 |
 | Monitoring end to end: metrics scraped, 8 alert rules healthy, traces in Tempo, dashboard loaded | 15 / 15 |
 | Added latency per read call, p50 (one client, paced; laptop, k3d) | **+21 ms** |
 
@@ -81,7 +81,8 @@ approvals) are unit-tested with promtool: `make alerts-test`.
 
 A Next.js app (`console/`) for the people who watch and approve: live decisions as they happen,
 pending approvals with a countdown and the dry-run diff, approve or deny, tool pins and
-quarantine, and an audit-log search with a one-click hash-chain check. Each decision links to its
+quarantine, and an audit-log search with a one-click hash-chain check. A Rules page suggests policy
+rules from the audit log and replays any draft rule against past calls before you adopt it. Each decision links to its
 trace in Grafana. Light and dark themes; a public landing page at `/` explains the project, the
 console itself starts at `/overview`.
 

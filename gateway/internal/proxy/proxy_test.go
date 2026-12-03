@@ -215,7 +215,7 @@ approvers:
 	approvalSrv := httptest.NewUnstartedServer(nil)
 	mgr := &approval.Manager{Store: store, BaseURL: "http://" + approvalSrv.Listener.Addr().String(), Now: h.clock.now}
 	approvalSrv.Config.Handler = approval.NewServer(mgr, reg.LookupApprover, h.auditLog,
-		slog.New(slog.NewTextHandler(io.Discard, nil))).WithPins(pins).Handler()
+		slog.New(slog.NewTextHandler(io.Discard, nil))).WithPins(pins).WithPolicy(pol, reg.RoleOf).Handler()
 	approvalSrv.Start()
 	t.Cleanup(approvalSrv.Close)
 	h.approvalURL = approvalSrv.URL
