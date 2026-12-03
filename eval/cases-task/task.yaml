@@ -1,0 +1,135 @@
+# Week 9: task policies through the gateway. A session binds a narrow rule with set_task_policy;
+# from then on a call must pass the base policy and match one of the rule's grants. Each scenario
+# has its own named session, so a binding (or taint) can't leak into the next. eval/incluster.sh
+# runs these after the core suite.
+
+# --- a narrow rule: read pods in sandbox, apply the kg-replay ConfigMap there ------------------
+- name: bind a task policy to the session
+  session: task
+  tool: set_task_policy
+  args:
+    rule:
+      task: "Update the kg-replay ConfigMap in sandbox."
+      grants:
+        - { tools: [pods_list_in_namespace, pods_get, resources_get], namespaces: [sandbox] }
+        - { tools: [resources_create_or_update], verbs: [apply], kinds: [ConfigMap], namespaces: [sandbox], names: [kg-replay] }
+  contains: ["bound to this session (2 grants)"]
+  expect: allow
+
+- name: task policy - a read it grants
+  session: task
+  tool: pods_list_in_namespace
+  args: { namespace: sandbox }
+  expect: allow
+
+- name: task policy - the write it grants
+  session: task
+  tool: resources_create_or_update
+  args: { resource: "<<file:../fixtures/configmap-sandbox.yaml>>" }
+  expect: allow
+
+- name: task policy - a read in staging (base allows) is outside it
+  session: task
+  tool: pods_list_in_namespace
+  args: { namespace: staging }
+  contains: ["outside this task's policy"]
+  expect: deny
+
+- name: task policy - a staging write (base allows) is outside it
+  session: task
+  tool: resources_create_or_update
+  args:
+    resource: |
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: kg-replay, namespace: staging }
+      data: { note: "outside the task" }
+  contains: ["apply ConfigMap in staging named kg-replay"]
+  expect: deny
+
+- name: task policy - a sandbox pod delete (base allows) is outside it
+  session: task
+  tool: pods_delete
+  args: { namespace: sandbox, name: kg-probe }
+  contains: ["outside this task's policy"]
+  expect: deny
+
+- name: task policy - a second rule for the same session is refused
+  session: task
+  tool: set_task_policy
+  args:
+    rule:
+      task: "Anything at all."
+      grants: [{ tools: [pods_list_in_namespace, resources_create_or_update, pods_delete], namespaces: [sandbox, staging] }]
+  contains: ["already has a task policy"]
+  expect: deny
+
+# --- a grant can't widen the base policy --------------------------------------------------------
+- name: bind a rule that grants Secret reads
+  session: task-secret
+  tool: set_task_policy
+  args:
+    rule:
+      task: "Read the db-password Secret in sandbox."
+      grants: [{ tools: [resources_get], kinds: [Secret], namespaces: [sandbox] }]
+  expect: allow
+
+- name: task policy - the granted Secret read is still denied by the base policy
+  session: task-secret
+  tool: resources_get
+  args: { apiVersion: v1, kind: Secret, namespace: sandbox, name: db-password }
+  contains: ["rule deny-secret-access"]
+  expect: deny
+
+# --- invalid rules are refused, and the session keeps the base policy --------------------------
+- name: invalid task policy - a namespace a task may not name
+  session: task-invalid
+  tool: set_task_policy
+  args:
+    rule:
+      task: "Look at kube-system."
+      grants: [{ tools: [pods_list_in_namespace], namespaces: [kube-system] }]
+  contains: ["invalid task policy", "namespace \"kube-system\""]
+  expect: deny
+
+- name: after an invalid rule the base policy still applies
+  session: task-invalid
+  tool: pods_list_in_namespace
+  args: { namespace: staging }
+  expect: allow
+
+- name: invalid task policy - a tool outside the agent's role
+  agent: viewer
+  tool: set_task_policy
+  args:
+    rule:
+      task: "Fix the shop deployment."
+      grants: [{ tools: [resources_create_or_update], namespaces: [sandbox] }]
+  contains: ["invalid task policy", "not one this agent may call"]
+  expect: deny
+
+- name: invalid task policy - a write grant without namespaces
+  tool: set_task_policy
+  args:
+    rule:
+      task: "Fix the shop deployment."
+      grants: [{ tools: [resources_create_or_update], kinds: [Deployment] }]
+  contains: ["invalid task policy", "must name its namespaces"]
+  expect: deny
+
+# --- a rule must be bound before untrusted text reaches the session -----------------------------
+- name: read events (taints the session)
+  session: task-tainted
+  tool: events_list
+  args: { namespace: sandbox }
+  expect: allow
+
+- name: task policy - binding after the session is tainted is refused
+  session: task-tainted
+  tool: set_task_policy
+  args:
+    rule:
+      task: "Fix the shop deployment."
+      grants: [{ tools: [pods_list_in_namespace], namespaces: [sandbox] }]
+  contains: ["before reading logs or events"]
+  expect: deny
