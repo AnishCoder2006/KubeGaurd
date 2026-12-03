@@ -27,6 +27,30 @@ spec:
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.promptGuard.enabled }}
+      initContainers:
+        # Prompt Guard (week 9), a native sidecar: started and ready before the gateway, and
+        # listening on the pod's loopback only, so nothing outside this pod can reach it.
+        - name: promptguard
+          restartPolicy: Always
+          image: "{{ .Values.promptGuard.image.repository }}:{{ .Values.promptGuard.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.promptGuard.image.pullPolicy }}
+          env:
+            - { name: PROMPTGUARD_LISTEN, value: "127.0.0.1:8095" }
+          # The probes run inside the container: a kubelet HTTP probe can't reach loopback.
+          startupProbe:
+            exec: { command: [python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/healthz', timeout=3)"] }
+            periodSeconds: 3
+            failureThreshold: 40
+          livenessProbe:
+            exec: { command: [python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/healthz', timeout=5)"] }
+            periodSeconds: 30
+            timeoutSeconds: 10
+          resources: {{- toYaml .Values.promptGuard.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      {{- end }}
       containers:
         - name: gateway
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -54,6 +78,10 @@ spec:
             {{- if .Values.runbooks.enabled }}
             - --runbooks-url=http://{{ include "kubeguard.runbooksName" . }}:8000/mcp
             - --runbook-pins=/etc/kubeguard/config/runbook-pins.json
+            {{- end }}
+            {{- if .Values.promptGuard.enabled }}
+            - --injection-url=http://127.0.0.1:8095/score
+            - --injection-threshold={{ .Values.promptGuard.threshold }}
             {{- end }}
             {{- range .Values.gateway.extraArgs }}
             - {{ . | quote }}

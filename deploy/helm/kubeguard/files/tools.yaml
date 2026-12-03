@@ -6,3 +6,10 @@ untrusted:
   - pods_log      # application logs
   - events_list   # event messages come from controllers and from the workload itself
   - nodes_log     # kubelet / journal logs (not granted to any role today)
+
+# The team's own reviewed content (runbook-mcp, Phase 3). Reading it never taints the session, and
+# Prompt Guard doesn't score it (week 9): runbook steps are imperative by nature ("delete the
+# pod"), and scoring them would only add false alarms.
+trusted:
+  - search_runbooks
+  - get_runbook

@@ -24,3 +24,4 @@ agent-eval*.log
 agent-results-*.md
 make-up.log
 agent-runs-*.jsonl
+.promptguard-model/

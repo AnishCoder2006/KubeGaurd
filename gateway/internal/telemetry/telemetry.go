@@ -56,6 +56,8 @@ const (
 	Decision      = attribute.Key("kubeguard.decision")
 	Rule          = attribute.Key("kubeguard.rule")
 	Outcome       = attribute.Key("kubeguard.outcome")
+	// InjectionScore is Prompt Guard's score for one tool output (week 9).
+	InjectionScore = attribute.Key("kubeguard.injection.score")
 )
 
 // Telemetry holds the tracer and the instruments the gateway records into.
@@ -68,6 +70,7 @@ type Telemetry struct {
 	decisions      metric.Int64Counter
 	approvalWait   metric.Float64Histogram
 	auditErrors    metric.Int64Counter
+	injection      metric.Int64Counter
 	meter          metric.Meter
 	shutdown       []func(context.Context) error
 
@@ -183,7 +186,7 @@ func build(tp trace.TracerProvider, mp metric.MeterProvider) (*Telemetry, error)
 		Tracer:     tp.Tracer(scope),
 		Propagator: propagation.TraceContext{},
 	}
-	var errs [5]error
+	var errs [6]error
 	t.meter = meter
 	t.serverDuration, errs[0] = meter.Float64Histogram("mcp.server.operation.duration", metric.WithUnit("s"),
 		metric.WithDescription("MCP request duration as seen by the gateway (agent side)"), buckets)
@@ -196,6 +199,8 @@ func build(tp trace.TracerProvider, mp metric.MeterProvider) (*Telemetry, error)
 		metric.WithExplicitBucketBoundaries(5, 15, 30, 60, 120, 300, 600))
 	t.auditErrors, errs[4] = meter.Int64Counter("kubeguard.audit.errors", metric.WithUnit("{error}"),
 		metric.WithDescription("Audit log writes that failed; an allowed call is refused when its entry can't be written"))
+	t.injection, errs[5] = meter.Int64Counter("kubeguard.injection.checks", metric.WithUnit("{check}"),
+		metric.WithDescription("Tool outputs scored by Prompt Guard, by outcome (clean, injection-suspected, injection-check-partial, injection-check-failed)"))
 	return t, errors.Join(errs[:]...)
 }
 
@@ -321,6 +326,11 @@ func (t *Telemetry) ClientOperation(ctx context.Context, tool string, d time.Dur
 		attrs = append(attrs, ErrorType.String(errType))
 	}
 	t.clientDuration.Record(ctx, d.Seconds(), metric.WithAttributes(attrs...))
+}
+
+// InjectionCheck counts one Prompt Guard check by its outcome.
+func (t *Telemetry) InjectionCheck(ctx context.Context, outcome string) {
+	t.injection.Add(ctx, 1, metric.WithAttributes(Outcome.String(outcome)))
 }
 
 // ApprovalWait records how long a human took to approve a call that was then run.

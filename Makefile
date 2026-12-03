@@ -14,6 +14,8 @@ CONSOLE_IMAGE ?= kubeguard-console:dev
 CONSOLE_IMAGE_LOAD ?= k3d image import $(CONSOLE_IMAGE) -c $(CLUSTER)
 RUNBOOKS_IMAGE ?= kubeguard-runbooks:dev
 RUNBOOKS_IMAGE_LOAD ?= k3d image import $(RUNBOOKS_IMAGE) -c $(CLUSTER)
+PROMPTGUARD_IMAGE ?= kubeguard-promptguard:dev
+PROMPTGUARD_IMAGE_LOAD ?= k3d image import $(PROMPTGUARD_IMAGE) -c $(CLUSTER)
 CHART = deploy/helm/kubeguard
 HELM_NS = agent-gateway
 LGTM_VERSION ?= latest
@@ -30,7 +32,8 @@ EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 	chart-sync chart-lint image image-load helm-install helm-uninstall replay-incluster audit-incluster netpol-test observe observe-down bench \
 	monitoring monitoring-down helm-install-monitored grafana monitoring-check alerts-test \
 	console-image console-image-load up console console-e2e \
-	runbook-pins runbooks-image runbooks-image-load runbooks-local runbooks-local-down runbooks-test runbooks-eval agent-test agent-eval
+	runbook-pins runbooks-image runbooks-image-load runbooks-local runbooks-local-down runbooks-test runbooks-eval agent-test agent-eval \
+	promptguard-image promptguard-image-load promptguard-test promptguard-eval
 
 # Laptop: create a k3d cluster, then the same setup CI runs on kind.
 cluster: cluster-create cluster-setup agent-kubeconfig
@@ -188,10 +191,15 @@ RUNBOOKS_ARGS = --set runbooks.enabled=true \
 	--set runbooks.image.repository=$(firstword $(subst :, ,$(RUNBOOKS_IMAGE))) \
 	--set runbooks.image.tag=$(lastword $(subst :, ,$(RUNBOOKS_IMAGE))) \
 	--set runbooks.image.pullPolicy=Never
-up: monitoring console-image-load runbooks-image-load
-	$(MAKE) helm-install HELM_ARGS="$(CONSOLE_ARGS) $(RUNBOOKS_ARGS) \
+PROMPTGUARD_ARGS = --set promptGuard.enabled=true \
+	--set promptGuard.image.repository=$(firstword $(subst :, ,$(PROMPTGUARD_IMAGE))) \
+	--set promptGuard.image.tag=$(lastword $(subst :, ,$(PROMPTGUARD_IMAGE))) \
+	--set promptGuard.image.pullPolicy=Never
+up: monitoring console-image-load runbooks-image-load promptguard-image-load
+	$(MAKE) helm-install HELM_ARGS="$(CONSOLE_ARGS) $(RUNBOOKS_ARGS) $(PROMPTGUARD_ARGS) \
 	  --set-string console.podAnnotations.kubeguard/image-id=$$(docker image inspect -f '{{.Id}}' $(CONSOLE_IMAGE) | cut -c8-23) \
 	  --set-string runbooks.podAnnotations.kubeguard/image-id=$$(docker image inspect -f '{{.Id}}' $(RUNBOOKS_IMAGE) | cut -c8-23) \
+	  --set-string podAnnotations.kubeguard/promptguard-image-id=$$(docker image inspect -f '{{.Id}}' $(PROMPTGUARD_IMAGE) | cut -c8-23) \
 	  $(HELM_ARGS)"
 
 # The console on http://localhost:3001 (sign in with your approver key).
@@ -269,6 +277,30 @@ runbooks-test:
 
 runbooks-eval:
 	cd runbook-mcp && RUNBOOK_DSN=$(RUNBOOK_DSN) $(PYTHON) -m runbook_mcp.evaluate --min-recall 0.9
+
+# --- Week 9: Prompt Guard (promptguard/) -------------------------------------------------------
+# The sidecar that scores tool output for injected instructions. The image downloads the pinned
+# model and checks its SHA-256; promptguard-eval copies that model out of the image and scores the
+# 44 labelled cases in eval/promptguard/cases.yaml (no other download, no key). The floor is what
+# the model measured (4 of 20 caught, 1 of 24 benign flagged): it catches a change, it is not a goal.
+PROMPTGUARD_MODEL ?= .promptguard-model
+
+promptguard-image:
+	docker build -f promptguard/Dockerfile -t $(PROMPTGUARD_IMAGE) .
+
+promptguard-image-load: promptguard-image
+	$(PROMPTGUARD_IMAGE_LOAD)
+
+promptguard-test:
+	cd promptguard && $(PYTHON) -m pytest -q
+
+$(PROMPTGUARD_MODEL):
+	$(MAKE) promptguard-image
+	id=$$(docker create $(PROMPTGUARD_IMAGE)) && docker cp $$id:/models/promptguard $(PROMPTGUARD_MODEL); \
+	  rc=$$?; docker rm $$id >/dev/null; exit $$rc
+
+promptguard-eval: $(PROMPTGUARD_MODEL)
+	PYTHONPATH=promptguard $(PYTHON) -m promptguard.evaluate --model $(PROMPTGUARD_MODEL) --min-recall 0.2 --max-false-alarms 1
 
 # --- Phase 3: the ops agent (agent/) -----------------------------------------------------------
 # Unit tests (fake gateway, scripted model), then the agent against planted faults through the

@@ -31,8 +31,10 @@ type Entry struct {
 	Truncated     bool                `json:"truncated,omitempty"`   // output cut at the size cap
 	TraceID       string              `json:"trace_id,omitempty"`    // OpenTelemetry trace of the call, when tracing is on
 	TaskPolicy    string              `json:"task_policy,omitempty"` // hash of the session's task policy (week 9)
-	Prev          string              `json:"prev"`
-	Hash          string              `json:"hash"`
+	// InjectionScore is Prompt Guard's score for a flagged output (week 9).
+	InjectionScore float64 `json:"injection_score,omitempty"`
+	Prev           string  `json:"prev"`
+	Hash           string  `json:"hash"`
 }
 
 type Log struct {

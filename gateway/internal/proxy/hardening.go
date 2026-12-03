@@ -3,13 +3,16 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/audit"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/injection"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/policy"
 	"github.com/AnishCoder2006/kubeguard/gateway/internal/redact"
+	"github.com/AnishCoder2006/kubeguard/gateway/internal/telemetry"
 )
 
 // refreshPins re-lists the upstream tools and checks them against their pins. Concurrent callers
@@ -72,6 +75,42 @@ func (g *Gateway) taint(sessionID string) bool {
 	}
 	g.tainted[sessionID] = now
 	return true
+}
+
+// checkInjection scores the output the agent is about to read (already redacted and capped). A
+// suspected injection, a text too long to score in full, or no score at all is audited and
+// taints the session: the agent may keep reading, but its writes now need a human.
+func (g *Gateway) checkInjection(ctx context.Context, entry audit.Entry, sessionID string, res *mcp.CallToolResult) {
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+			b.WriteByte('\n')
+		}
+	}
+	text := b.String()
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	ctx, span := g.tel.Tracer.Start(ctx, "kubeguard.injection_check")
+	r := g.injection.Check(ctx, text)
+	span.SetAttributes(telemetry.Outcome.String(string(r.Verdict)), telemetry.InjectionScore.Float64(r.Score))
+	span.End()
+	g.tel.InjectionCheck(ctx, string(r.Verdict))
+	if r.Verdict == injection.Clean {
+		return
+	}
+	if r.Err != nil {
+		g.log.Warn("prompt guard unavailable; tainting the session", "tool", entry.Tool, "err", r.Err)
+	}
+	flagged := entry
+	flagged.Outcome, flagged.Rule, flagged.InjectionScore = string(r.Verdict), "prompt-guard", r.Score
+	g.record(flagged)
+	if g.taint(sessionID) {
+		tainted := entry
+		tainted.Outcome, tainted.Rule = "session-tainted", string(r.Verdict)
+		g.record(tainted)
+	}
 }
 
 // filterOutput masks secrets in the result and caps its size. It returns how many values were

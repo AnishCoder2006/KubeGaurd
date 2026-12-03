@@ -45,10 +45,10 @@ var (
 func TestRunReplaysWithTaint(t *testing.T) {
 	var l logb
 	l.add("clean", "forwarded", "allow-sandbox-and-staging-writes", writeSandbox)      // allow today
-	l.add("tainted", "forwarded", "allow-reads", readSandbox)                         // allow, unchanged
-	l.add("tainted", "session-tainted", "untrusted-output", readSandbox)              // not a call: taints the session
-	l.add("tainted", "approval-required", "approve-tainted-writes", writeSandbox)     // approve today (tainted)
-	l.add("tainted", "approved", "approve-tainted-writes", writeSandbox)              // human decision: not a call
+	l.add("tainted", "forwarded", "allow-reads", readSandbox)                          // allow, unchanged
+	l.add("tainted", "session-tainted", "untrusted-output", readSandbox)               // not a call: taints the session
+	l.add("tainted", "approval-required", "approve-tainted-writes", writeSandbox)      // approve today (tainted)
+	l.add("tainted", "approved", "approve-tainted-writes", writeSandbox)               // human decision: not a call
 	l.add("tainted", "upstream-error", "allow-sandbox-and-staging-writes", podStaging) // second entry: not a call
 
 	draft := policy.RuleInfo{Name: "deny-configmap-writes-in-sandbox", Decision: policy.Deny,
@@ -151,7 +151,7 @@ func TestMine(t *testing.T) {
 	del := normalize.Request{Tool: "resources_delete", Verb: "delete", Kind: "Deployment", Namespace: "prod-demo", Name: "api"}
 	for range 3 {
 		already.add("e", "forwarded", "allow-sandbox-and-staging-writes", podStaging) // keeps the log non-trivial
-		already.add("e", "rejected-by-approver", "approve-prod-writes", del)            // deny-delete-outside-sandbox already refuses it
+		already.add("e", "rejected-by-approver", "approve-prod-writes", del)          // deny-delete-outside-sandbox already refuses it
 	}
 	for _, s := range Mine(basePolicy(t), already.entries, Options{}) {
 		if s.Kind == "human-refusals" {
