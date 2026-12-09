@@ -39,7 +39,7 @@ jobs:
       # the gateway starts kubernetes-mcp-server with npx
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with: { node-version: 22 }
-      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with: { cluster_name: kubeguard }
       - run: make cluster-setup agent-kubeconfig
       - run: make build
@@ -160,7 +160,7 @@ jobs:
         with: { go-version-file: gateway/go.mod, cache-dependency-path: gateway/go.sum }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
       # kind's default CNI (kindnet) enforces NetworkPolicy since v0.24.
-      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with: { cluster_name: kubeguard, version: v0.33.0 }
       - run: make cluster-setup
       # The whole deployment as it runs for real: the monitoring stack, then the gateway chart
