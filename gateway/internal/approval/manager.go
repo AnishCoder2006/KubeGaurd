@@ -113,7 +113,7 @@ func (m *Manager) Check(ctx context.Context, call Call, rule string, reqs []norm
 		// Older used/denied rows and expired or stale rows fall through: this is a new request.
 	}
 
-	// 3. Same call except for the target's resourceVersion: the object changed since the request.
+	// 3. Same call except for the target's version: the object changed since the request.
 	prev, err := m.Store.Latest(ctx, looseID, true)
 	if err != nil {
 		return Result{}, err
@@ -125,7 +125,7 @@ func (m *Manager) Check(ctx context.Context, call Call, rule string, reqs []norm
 				return Result{}, err
 			}
 			return Result{Action: Refuse, Step: "approval-stale", Request: prev,
-				Reason: "the target object changed after approval (resourceVersion " + prev.ResourceVersion +
+				Reason: "the target object changed after approval (" + prev.ResourceVersion +
 					" -> " + call.ResourceVersion + "); retry to request a new approval"}, nil
 		case Pending:
 			// The approver would be looking at an outdated diff: retire it and ask again.

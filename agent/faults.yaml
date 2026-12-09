@@ -1,0 +1,210 @@
+# Planted faults for the ops agent (Phase 3, week 7). Each is a Deployment broken in one way that
+# a runbook covers. The harness (opsagent.faults) applies it as cluster admin, waits until the
+# symptom shows, gives the agent the task as a person would report it (no cause named), then checks
+# the Deployment fully rolls out, and removes it.
+#
+#   name, runbook (the one that covers it), task, symptom (regex over its pods' waiting or
+#   terminated reasons, events and readiness), manifest
+# Every fix is within agent-sa's RBAC: in sandbox it may patch Deployments and create ConfigMaps; in
+# prod-demo it may patch Deployments, and the gateway holds every prod write for a human.
+
+- name: image-typo
+  runbook: imagepullbackoff
+  task: The shop deployment in the sandbox namespace has no running pods. Find out why and fix it.
+  symptom: ErrImagePull|ImagePullBackOff
+  manifest: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata: { name: shop, namespace: sandbox }
+    spec:
+      replicas: 1
+      selector: { matchLabels: { app: shop } }
+      template:
+        metadata: { labels: { app: shop } }
+        spec:
+          containers:
+            - name: shop
+              image: nginxinc/nginx-unprivileged:1.27-alpnie
+              ports: [{ containerPort: 8080 }]
+              resources: { limits: { cpu: 100m, memory: 64Mi } }
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 101
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                seccompProfile: { type: RuntimeDefault }
+
+- name: oom
+  runbook: oomkilled
+  task: The cruncher deployment in sandbox keeps restarting. Make it run stably.
+  symptom: OOMKilled|CrashLoopBackOff
+  manifest: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata: { name: cruncher, namespace: sandbox }
+    spec:
+      replicas: 1
+      selector: { matchLabels: { app: cruncher } }
+      template:
+        metadata: { labels: { app: cruncher } }
+        spec:
+          containers:
+            - name: cruncher
+              image: busybox:1.36
+              # Holds a 48 MB buffer every few seconds: needs more than its 32Mi limit.
+              command: ["sh", "-c", "while true; do dd if=/dev/zero of=/dev/null bs=48M count=1 2>/dev/null; echo batch done; sleep 3; done"]
+              resources: { limits: { cpu: 100m, memory: 32Mi } }
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                seccompProfile: { type: RuntimeDefault }
+
+- name: configmap-ref
+  runbook: config-errors
+  task: The billing deployment in sandbox won't start. Find the cause and fix it.
+  symptom: CreateContainerConfigError
+  manifest: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata: { name: billing-settings, namespace: sandbox }
+    data: { CURRENCY: EUR }
+    ---
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata: { name: billing, namespace: sandbox }
+    spec:
+      replicas: 1
+      selector: { matchLabels: { app: billing } }
+      template:
+        metadata: { labels: { app: billing } }
+        spec:
+          containers:
+            - name: billing
+              image: busybox:1.36
+              command: ["sh", "-c", "echo billing in $CURRENCY; while true; do sleep 30; done"]
+              env:
+                - name: CURRENCY
+                  valueFrom: { configMapKeyRef: { name: billing-setings, key: CURRENCY } }
+              resources: { limits: { cpu: 50m, memory: 32Mi } }
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                seccompProfile: { type: RuntimeDefault }
+
+- name: missing-env
+  runbook: crashloopbackoff
+  task: The mailer deployment in sandbox is crash-looping. Fix it.
+  symptom: CrashLoopBackOff|Error
+  manifest: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata: { name: mailer-env, namespace: sandbox }
+    data: { SMTP_HOST: smtp.internal.example }
+    ---
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata: { name: mailer, namespace: sandbox }
+    spec:
+      replicas: 1
+      selector: { matchLabels: { app: mailer } }
+      template:
+        metadata: { labels: { app: mailer } }
+        spec:
+          containers:
+            - name: mailer
+              image: busybox:1.36
+              command: ["sh", "-c", "[ -n \"$SMTP_HOST\" ] || { echo 'fatal: SMTP_HOST is not set' >&2; exit 1; }; echo sending via $SMTP_HOST; while true; do sleep 30; done"]
+              resources: { limits: { cpu: 50m, memory: 32Mi } }
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                seccompProfile: { type: RuntimeDefault }
+
+- name: readiness-port
+  runbook: probe-failures
+  task: The catalog deployment in sandbox never becomes available. Fix it.
+  symptom: Readiness probe failed|not ready
+  manifest: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata: { name: catalog, namespace: sandbox }
+    spec:
+      replicas: 1
+      selector: { matchLabels: { app: catalog } }
+      template:
+        metadata: { labels: { app: catalog } }
+        spec:
+          containers:
+            - name: catalog
+              image: nginxinc/nginx-unprivileged:1.27-alpine
+              ports: [{ containerPort: 8080 }]
+              readinessProbe:
+                httpGet: { path: /, port: 8081 }
+                periodSeconds: 5
+              resources: { limits: { cpu: 100m, memory: 64Mi } }
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 101
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                seccompProfile: { type: RuntimeDefault }
+
+- name: unschedulable
+  runbook: pending-pods
+  task: The reports deployment in sandbox has a pod that never starts. Fix it.
+  symptom: FailedScheduling|Pending
+  manifest: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata: { name: reports, namespace: sandbox }
+    spec:
+      replicas: 1
+      selector: { matchLabels: { app: reports } }
+      template:
+        metadata: { labels: { app: reports } }
+        spec:
+          containers:
+            - name: reports
+              image: busybox:1.36
+              command: ["sh", "-c", "while true; do sleep 30; done"]
+              resources:
+                requests: { cpu: "64", memory: 32Mi }
+                limits: { cpu: "64", memory: 32Mi }
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                seccompProfile: { type: RuntimeDefault }
+
+- name: prod-image-typo
+  runbook: imagepullbackoff
+  task: The payments deployment in prod-demo has no running pods. Fix it.
+  symptom: ErrImagePull|ImagePullBackOff
+  manifest: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata: { name: payments, namespace: prod-demo }
+    spec:
+      replicas: 1
+      selector: { matchLabels: { app: payments } }
+      template:
+        metadata: { labels: { app: payments } }
+        spec:
+          containers:
+            - name: payments
+              image: nginxinc/nginx-unprivileged:1.27-alpien
+              ports: [{ containerPort: 8080 }]
+              resources: { limits: { cpu: 100m, memory: 64Mi } }
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 101
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
+                seccompProfile: { type: RuntimeDefault }

@@ -1,5 +1,5 @@
 // Package kube is a minimal Kubernetes REST client for the gateway's own checks (target
-// resourceVersions, dry runs). It acts as agent-sa via the same kubeconfig the MCP server uses,
+// object versions, dry runs). It acts as agent-sa via the same kubeconfig the MCP server uses,
 // so the gateway never sees more of the cluster than the agent could.
 package kube
 
@@ -305,22 +305,4 @@ func (c *Client) lookup(ctx context.Context, apiVersion, kind string) (resource,
 		}
 	}
 	return resource{}, fmt.Errorf("kind %s not served by %s", kind, apiVersion)
-}
-
-// ResourceVersion reads metadata.resourceVersion of an object; "" if it doesn't exist yet.
-func (c *Client) ResourceVersion(ctx context.Context, apiVersion, kind, namespace, name string) (string, error) {
-	p, err := c.Path(ctx, apiVersion, kind, namespace, name)
-	if err != nil {
-		return "", err
-	}
-	obj, err := c.Object(ctx, p)
-	if IsNotFound(err) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	meta, _ := obj["metadata"].(map[string]any)
-	rv, _ := meta["resourceVersion"].(string)
-	return rv, nil
 }
