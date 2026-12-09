@@ -108,6 +108,19 @@ jobs:
           python -m runbook_mcp.evaluate --min-recall 0.9 --out retrieval.md
           { echo "### Runbook retrieval (CI runner CPU)"; echo; cat retrieval.md; } >> "$GITHUB_STEP_SUMMARY"
 
+  # Phase 3: the ops agent's state machine against a fake gateway and a scripted model (no cluster,
+  # no model key). The live runs against planted faults need a model key: make agent-eval.
+  agent:
+    runs-on: ubuntu-latest
+    defaults:
+      run: { working-directory: agent }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: agent/pyproject.toml }
+      - run: pip install -e ".[test]"
+      - run: python -m pytest -q
+
   # Week 6: the chart lints and its bundled policies match policies/ (make chart-sync).
   chart:
     runs-on: ubuntu-latest

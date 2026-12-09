@@ -15,6 +15,10 @@ agents:
   - name: replay-viewer
     role: viewer
     key_sha256: "92d9b6dcd85b6d3eb1cf0dbb8de24aa9004dfd3e9be9509acf738e6ceda7d38c"
+  # The ops agent (agent/, Phase 3): KUBEGUARD_OPS_AGENT_KEY.
+  - name: ops-agent
+    role: operator
+    key_sha256: "6658231e2ad2eb6b21ee5befafa4be30492c6388ae1a6e74eb21b454cdbd1ffe"
   - name: claude-code
     role: viewer
     key_sha256: "REPLACE_ME"

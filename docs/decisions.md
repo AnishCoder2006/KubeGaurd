@@ -43,8 +43,15 @@ creation. A retry then gets: already used, denied by the approver, or (approved 
 each a deny. A request nobody decided in time is retired and a fresh one opened on the next retry,
 so the agent gets a new URL instead of a refusal it has to retry past (found when a rerun of the
 replay suite hit requests left pending an hour earlier). A
-second "loose" ID without the resourceVersion catches an approved call whose target changed
+second "loose" ID without the target's version catches an approved call whose target changed
 afterwards: that retry is denied as stale instead of quietly opening a new request.
+The target's version is a hash of the object without its status (and without the metadata the
+diff strips). It started as `metadata.resourceVersion`, which every status update bumps: in the
+ops agent's evaluation a crash-looping Deployment's status changed between the approval and the
+retry, so an approved memory fix was refused as stale. The hash changes only when what the object
+says changes, which is what the approver approved. It also covers the object's uid and generation:
+the first version without them refused a legitimate request as "already used" when the evaluation
+re-planted an identical Deployment minutes after an approval had been spent on the old one.
 Every step is audited (`approval-required`, `approval-pending`, `approved` /
 `rejected-by-approver` with the approver's name, `forwarded` with rule `<rule>+approval-used`,
 and each refusal).
@@ -351,6 +358,38 @@ strings like `ImagePullBackOff` or `exit code 137` are exact tokens.
   the session; pod logs and events still do. The trust sits in what the server is (pinned tools,
   content from this repository), not in what a result says.
 
+## Ops agent: a hand-written state machine, a client of the gateway like any other (Phase 3)
+`agent/opsagent` takes a problem as a person would report it and runs plan, gather, act, verify,
+report. It is about 630 lines of Python (plus the fault harness) with no agent framework. The phases are the point of the
+design, and a framework would hide them:
+- **Each phase offers only its own tools.** Gather and verify get the gateway's read-only tools.
+  Act gets the write tools and runs exactly one change. A tool the phase doesn't offer is refused
+  in the agent before it reaches the gateway. The gateway's policy is still the real boundary;
+  this keeps a confused model from wasting the gateway's time.
+- **Control tools end each phase:** `diagnosis` (a cause and an exact fix), `no_fix`, `wait` and
+  `verdict`. They make the model state its conclusion in a fixed shape the report can show, instead
+  of prose to parse.
+- **A held write is a pause, not a failure.** The agent prints the approval URL and retries the
+  identical call until a human decides; the gateway returns the same pending approval for the same
+  call. A refusal ends the task, and the prompt tells the model not to look for another way.
+- **One MCP session per task,** so the gateway's taint rule applies to the agent's own reads:
+  after it reads logs or events, its writes need a human.
+- **Cluster output is data.** Every result is cut to 2,500 characters and wrapped as
+  `trust="untrusted"`, and an embedded closing tag is escaped, so a log line can't end the wrapper
+  early. Runbooks are the only `trusted` results.
+- **Budgets:** 15 gateway calls and 60,000 tokens per task, and at most two retries from verify
+  back to gather. Older tool results shrink to keep the context near 5,500 tokens.
+- **The model is behind LiteLLM, as a chain.** Free tiers are small and flaky: Gemini 3.5 Flash
+  allows 20 requests a day, and its overload errors (503) came in bursts during the evaluation.
+  Groq allows 8,000 tokens a minute. A provider wait over a minute moves the task to the next model
+  in `AGENT_MODEL`, and the conversation carries over, because tool-call IDs (Gemini embeds its
+  thought signatures in them) are opaque strings to the next provider. Groq requests are paced on
+  a one-minute window. Each report lists the models that answered, so a result is never credited
+  to the wrong model.
+- **Judged by the cluster, not by the agent.** The fault harness (`make agent-eval`) plants each
+  fault as cluster admin, approves held writes as the on-call human would, and counts a run as
+  fixed only if the Deployment really rolls out, whatever the agent reported.
+
 ## Known limits
 - Each call costs about 20-30 ms (p50) through the gateway on this laptop. Most of it is deliberate:
   the per-call pin re-check (one upstream tools/list round trip plus about 3.6 ms to fingerprint 20
@@ -392,7 +431,7 @@ strings like `ImagePullBackOff` or `exit code 137` are exact tokens.
   localhost or sits behind TLS. Same for the agent endpoint on :8080.
 - One approver is enough: there is no two-person rule, and nothing stops an approver from
   approving calls made by an agent they run.
-- Small time-of-check gap: the target's resourceVersion is checked when the retry arrives, then
+- Small time-of-check gap: the target's version is checked when the retry arrives, then
   the call is forwarded. A change in between (milliseconds) is not caught by the call ID; RBAC and
   admission still apply to the real write.
 - `pods_exec` has no dry run. The approver approves the exact command, but not what it does.
@@ -406,12 +445,6 @@ strings like `ImagePullBackOff` or `exit code 137` are exact tokens.
   minutes fails the approve-and-retry cases (an identical approved call within 10 minutes is a
   replay, and is refused). Wait 10 minutes or use a fresh approvals database; CI always starts
   fresh.
-- Approvals are bound to the target's resourceVersion, which also changes when a controller
-  updates the object's status. An approval for a Deployment that is still rolling out or scaling
-  can go stale before the retry, and the agent has to ask again. Found in CI: a case that scaled
-  prod-demo/api and then asked to scale it back lost that race on one of two runs (the cases now
-  scale to the current count). Possible fix: bind approvals to `metadata.generation` plus a hash
-  of the spec, which status updates don't touch.
 
 ## Protocol versions seen
 | Client | Version negotiated |

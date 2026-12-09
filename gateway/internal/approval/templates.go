@@ -40,7 +40,7 @@ var detailPage = template.Must(template.New("detail").Parse(`<!doctype html><htm
 {{range .Requests}}<tr><td>{{.Verb}}{{if .Subresource}} ({{.Subresource}}){{end}}</td><td>{{.Kind}}</td><td>{{.Namespace}}</td><td>{{.Name}}</td>
 <td>{{range .Flags}}<span class="flag">{{.}}</span>{{end}}</td></tr>{{end}}</table>
 <h2>Dry run</h2>{{if .Detail}}<pre>{{.Detail}}</pre>{{else}}<p class="muted">No dry-run output for this call.</p>{{end}}
-<p class="muted">Target resourceVersion: <code>{{.ResourceVersion}}</code> &middot; call ID <code>{{.CallID}}</code></p>
+<p class="muted">Target version: <code>{{.ResourceVersion}}</code> &middot; call ID <code>{{.CallID}}</code></p>
 {{if and (eq (printf "%s" .State) "pending") (not .Expired)}}
 <form method="post" action="/approvals/{{.ID}}/approve" style="display:inline"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="approve">Approve</button></form>
 <form method="post" action="/approvals/{{.ID}}/deny" style="display:inline"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="deny">Deny</button></form>

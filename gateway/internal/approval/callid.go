@@ -15,7 +15,7 @@ type Call struct {
 	Tool            string
 	Arguments       json.RawMessage
 	PolicyVersion   string
-	ResourceVersion string // target object(s) right now; "" if they don't exist yet
+	ResourceVersion string // target object(s) right now (dryrun.Version: a hash without status); "" if new
 }
 
 // IDs returns the call ID, SHA-256 of the RFC 8785 canonical JSON of

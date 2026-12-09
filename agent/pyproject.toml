@@ -1,0 +1,19 @@
+[project]
+name = "opsagent"
+version = "0.1.0"
+description = "Kubernetes ops agent that acts only through the KubeGuard gateway (plan, gather, act, verify)"
+requires-python = ">=3.12"
+dependencies = [
+    "litellm==1.112.1",
+    "mcp==2.3.0",
+    "pyyaml==6.0.4",
+]
+
+[project.optional-dependencies]
+test = ["pytest==9.2.0"]
+
+[tool.setuptools]
+packages = ["opsagent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
