@@ -26,7 +26,7 @@ PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
 # Windows needs .exe on binaries the gateway starts itself (the rug-pull test server).
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 
-.PHONY: cluster cluster-create cluster-setup cluster-config demo-ready cluster-down restricted agent-kubeconfig build run test test-race-docker lint replay audit-verify gateway-off pins rugpull-demo \
+.PHONY: cluster cluster-create cluster-setup cluster-config demo-ready cluster-down restricted agent-kubeconfig build run test test-go test-race-docker lint replay audit-verify gateway-off pins rugpull-demo \
 	chart-sync chart-lint image image-load helm-install helm-uninstall replay-incluster audit-incluster netpol-test observe observe-down bench \
 	monitoring monitoring-down helm-install-monitored grafana monitoring-check alerts-test \
 	console-image console-image-load up console console-e2e \
@@ -67,7 +67,13 @@ build:
 run: build
 	./bin/gateway --listen :8080 --upstream-version $(UPSTREAM_VERSION) --upstream-config deploy/mcp-server.toml --agent-kubeconfig $(AGENT_KUBECONFIG)
 
+# Every build and unit test from a fresh clone: gateway, agent, runbook search, console.
+# No cluster, Docker or API keys needed (see TESTING.md). SKIP_CONSOLE=1 skips the console.
 test:
+	bash ./scripts/test-all.sh
+
+# The gateway's Go tests alone, with the race detector (needs cgo and a C compiler).
+test-go:
 	cd gateway && go test ./... -race
 
 # -race needs cgo; on Windows without a C compiler, run it in a Linux container instead.
