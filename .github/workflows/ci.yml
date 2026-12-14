@@ -1,5 +1,9 @@
 name: ci
-on: [push, pull_request]
+# Pull requests run once, through pull_request; pushes run only on main.
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 jobs:
   gateway:
@@ -156,6 +160,13 @@ jobs:
           for v in KUBEGUARD_AGENT_KEY KUBEGUARD_VIEWER_KEY KUBEGUARD_APPROVER_KEY; do
             [ -n "${!v}" ] || { echo "::error::secret for $v is not set (CI_AGENT_KEY, CI_VIEWER_KEY, CI_APPROVER_KEY)"; exit 1; }
           done
+      # Three images (the runbook search's holds both models, about 2 GB) are built and then loaded
+      # into kind, which ran the runner out of disk. Remove preinstalled toolchains this job doesn't use.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune -af
+          df -h /
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with: { go-version-file: gateway/go.mod, cache-dependency-path: gateway/go.sum }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
