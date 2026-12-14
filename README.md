@@ -265,7 +265,7 @@ Release images are signed with cosign (keyless) and carry SBOMs.
 
 | Suite | Command | What it proves |
 |---|---|---|
-| Unit tests | `make test` | The Go packages, with the race detector. |
+| Everything, one command | `make test` | Builds every component and runs all unit tests from a fresh clone, with no cluster or keys ([TESTING.md](TESTING.md)). |
 | Replay | `make replay-incluster` | Attacks are refused or held, and normal tasks still work. |
 | Gateway off | `make gateway-off` | The cluster's own controls hold without the gateway. |
 | Rug pull | `make rugpull-demo` | A tool that changes mid-run is blocked. |
@@ -290,9 +290,12 @@ docs/          Design decisions, results, screenshots
 
 ## Documentation
 
-- [docs/decisions.md](docs/decisions.md): each design choice and the alternatives
+- [ARCHITECTURE.md](ARCHITECTURE.md): the services, how a call flows, and the key decisions
+- [docs/decisions.md](docs/decisions.md): each design choice and the alternatives, with short records in [docs/decisions/](docs/decisions/)
+- [TESTING.md](TESTING.md): the one-command test run, and the suites that need a cluster or keys
 - [docs/results.md](docs/results.md): every measurement, with its conditions
 - [runbooks/README.md](runbooks/README.md): runbook sources (adapted from the Kubernetes documentation, CC BY 4.0)
+- [PROVENANCE.md](PROVENANCE.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): authorship, AI assistance, and third-party material
 
 ## Design choices
 
@@ -317,6 +320,11 @@ docs/          Design decisions, results, screenshots
 - **No high availability**, and the numbers come from one laptop.
 
 The full list is in [docs/decisions.md](docs/decisions.md#known-limits).
+
+## License
+
+Copyright (c) 2026 Anish S H. All rights reserved. See [LICENSE](LICENSE). Third-party material keeps its own
+license, as listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
