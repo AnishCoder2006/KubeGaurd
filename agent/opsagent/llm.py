@@ -35,7 +35,8 @@ TIMEOUT_S = 120  # one request; LiteLLM's default (600 s) would let a hung provi
 
 
 def model_names() -> list[str]:
-    return [m.strip() for m in os.environ.get("AGENT_MODEL", DEFAULT_MODEL).split(",") if m.strip()]
+    # An empty AGENT_MODEL means unset: make exports the variable empty when .env doesn't set it.
+    return [m.strip() for m in (os.environ.get("AGENT_MODEL") or DEFAULT_MODEL).split(",") if m.strip()]
 
 
 def tpm_limit(model: str) -> int | None:
