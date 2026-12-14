@@ -93,3 +93,13 @@ def test_a_model_that_keeps_failing_moves_on_and_the_last_one_raises():
     with pytest.raises(litellm.RateLimitError):
         ask()
     assert calls == ["a/x"] * ATTEMPTS + ["b/y"] and not c.used
+
+
+def test_an_empty_agent_model_means_the_default_chain(monkeypatch):
+    # make exports AGENT_MODEL empty when .env doesn't set it; that must not mean "no model".
+    from opsagent.llm import DEFAULT_MODEL, model_names
+
+    monkeypatch.setenv("AGENT_MODEL", "")
+    assert model_names() == DEFAULT_MODEL.split(",")
+    monkeypatch.setenv("AGENT_MODEL", "groq/a, gemini/b")
+    assert model_names() == ["groq/a", "gemini/b"]

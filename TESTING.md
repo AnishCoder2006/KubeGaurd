@@ -17,7 +17,7 @@ SKIP_CONSOLE=1 make test   # without the console, the slowest part
 | Component | Steps | Tests |
 |---|---|---|
 | Gateway (Go) | `go vet`, `go build`, `go test` | 11 packages, with the race detector when a C compiler is available |
-| Ops agent (Python) | `pytest` | 19 tests, against a fake gateway and a scripted model |
+| Ops agent (Python) | `pytest` | 20 tests, against a fake gateway and a scripted model |
 | Runbook search (Python) | `pytest` | 10 tests, with no database and no model download |
 | Console (Next.js) | `npm ci`, `eslint`, `tsc`, `next build` | Lint, types and a production build |
 
