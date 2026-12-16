@@ -96,7 +96,7 @@ jobs:
           digest="$(echo "$out" | sed -n 's/^Digest: //p')"
           [ -n "$digest" ] || { echo "::error::no digest from helm push"; exit 1; }
           cosign sign --yes "ghcr.io/$OWNER/charts/kubeguard@$digest"
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           files: dist/kubeguard-*.tgz
           generate_release_notes: true
