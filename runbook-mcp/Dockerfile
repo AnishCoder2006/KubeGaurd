@@ -1,7 +1,7 @@
 # Runbook search over MCP. Build from the repository root (the runbooks are part of the image):
 #   docker build -f runbook-mcp/Dockerfile -t kubeguard-runbooks:dev .
 # Both models are downloaded at build time, so the pod needs no internet access at run time.
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
     FASTEMBED_CACHE_PATH=/models HF_HUB_OFFLINE=0 \
