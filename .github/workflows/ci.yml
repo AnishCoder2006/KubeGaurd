@@ -16,7 +16,7 @@ jobs:
         with: { go-version-file: gateway/go.mod, cache-dependency-path: gateway/go.sum }
       - run: go vet ./...
       - run: go test ./... -race
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with: { version: v2.15.0, working-directory: gateway }
       - run: go build ./...
 
@@ -43,7 +43,7 @@ jobs:
       # the gateway starts kubernetes-mcp-server with npx
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with: { node-version: 22 }
-      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with: { cluster_name: kubeguard }
       - run: make cluster-setup agent-kubeconfig
       - run: make build
@@ -171,7 +171,7 @@ jobs:
         with: { go-version-file: gateway/go.mod, cache-dependency-path: gateway/go.sum }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
       # kind's default CNI (kindnet) enforces NetworkPolicy since v0.24.
-      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with: { cluster_name: kubeguard, version: v0.33.0 }
       - run: make cluster-setup
       # The whole deployment as it runs for real: the monitoring stack, then the gateway chart
@@ -206,7 +206,7 @@ jobs:
         run: cat results.md >> "$GITHUB_STEP_SUMMARY"
       - name: Results on the pull request
         if: always() && hashFiles('results.md') != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v3
         with: { header: kubeguard-results, path: results.md }
       - name: Gateway logs on failure
         if: failure()
