@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Kubernetes runbook search (Postgres full-text + pgvector, rank fusion, bge reranker) served over MCP"
 requires-python = ">=3.12"
 dependencies = [
-    "mcp==2.3.0",
+    "mcp==2.4.0",
     "fastembed==0.9.1",
     "psycopg[binary]==3.3.9",
     "pgvector==0.5.1",
