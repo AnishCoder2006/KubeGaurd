@@ -3,7 +3,7 @@ module github.com/AnishCoder2006/kubeguard/gateway
 go 1.26.0
 
 require (
-	cel.dev/cel-go v0.33.4
+	cel.dev/cel-go v0.33.5
 	github.com/gowebpki/jcs v1.0.2
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/pmezard/go-difflib v1.0.0
